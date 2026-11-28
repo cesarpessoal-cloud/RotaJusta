@@ -1,5 +1,6 @@
 import { LogOut, Route, Shield, ShieldCheck, UserCog } from 'lucide-react';
 import { Profile } from '../types';
+import { CourierAvatar } from './CourierAvatar';
 import { PropulsionTag } from './EvBadge';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -97,32 +98,40 @@ export function Header({
 
         {/* Zone 3: Logged-in User Info + Minha Conta / Segurança + Sair */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <div className="hidden sm:block text-right">
-            <div className="flex items-center justify-end gap-1.5">
-              {isAdmin && (
-                <Shield
-                  className="h-3.5 w-3.5 text-emerald-600 shrink-0"
-                  aria-hidden="true"
-                />
-              )}
-              {currentUser.twoFactorEnabled && (
-                <ShieldCheck
-                  className="h-3.5 w-3.5 text-emerald-600 shrink-0"
-                  aria-label="2FA ativo"
-                />
-              )}
-              <p className="text-xs sm:text-sm font-semibold text-zinc-900 leading-tight max-w-[160px] sm:max-w-[200px] truncate">
-                {currentUser.name}
-              </p>
+          <div className="hidden sm:flex items-center gap-2.5">
+            <div className="text-right">
+              <div className="flex items-center justify-end gap-1.5">
+                {isAdmin && (
+                  <Shield
+                    className="h-3.5 w-3.5 text-emerald-600 shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+                {currentUser.twoFactorEnabled && (
+                  <ShieldCheck
+                    className="h-3.5 w-3.5 text-emerald-600 shrink-0"
+                    aria-label="2FA ativo"
+                  />
+                )}
+                <p className="text-xs sm:text-sm font-semibold text-zinc-900 leading-tight max-w-[160px] sm:max-w-[200px] truncate">
+                  {currentUser.name}
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-1.5 mt-0.5">
+                <span className="text-[11px] text-zinc-500">{roleSummary}</span>
+                {currentUser.propulsion && (
+                  <span className="hidden lg:inline-flex">
+                    <PropulsionTag propulsion={currentUser.propulsion} />
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="flex items-center justify-end gap-1.5 mt-0.5">
-              <span className="text-[11px] text-zinc-500">{roleSummary}</span>
-              {currentUser.propulsion && (
-                <span className="hidden lg:inline-flex">
-                  <PropulsionTag propulsion={currentUser.propulsion} />
-                </span>
-              )}
-            </div>
+            <CourierAvatar
+              name={currentUser.businessName || currentUser.name}
+              avatarUrl={currentUser.avatarUrl}
+              variant={currentUser.personType === 'PJ' ? 'store' : 'person'}
+              size="sm"
+            />
           </div>
 
           <PWAInstallButton compact />

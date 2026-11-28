@@ -9,7 +9,6 @@ import {
   MapPin,
   MessageCircle,
   Minus,
-  Package,
   Plus,
   Route,
   Search,
@@ -52,7 +51,6 @@ import {
 import {
   formatShortVehicleLabel,
   formatStorefrontItemsSummaryText,
-  isSafeImageUrl,
   resolveRecommendedVehicleForCart,
 } from '../utils/storefront';
 import { getTomorrowDateInputValue } from '../utils/schedule';
@@ -63,7 +61,9 @@ import {
   VEHICLE_CATEGORIES,
 } from '../utils/vehicleCompatibility';
 import { AddressAutocompleteFields } from './AddressAutocompleteFields';
+import { CourierAvatar } from './CourierAvatar';
 import { PixQrCodeSettlement } from './PixQrCodeSettlement';
+import { ProductImageGallery } from './ProductImageGallery';
 import { RatingBadge } from './RatingWidgets';
 
 interface PublicStorefrontPageProps {
@@ -587,9 +587,15 @@ export function PublicStorefrontPage({
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-8 px-4 py-3.5 sm:px-6">
           <a
             href="#vitrine-catalogo"
-            className="font-display text-lg font-bold tracking-tight text-zinc-950 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-zinc-950 whitespace-nowrap shrink-0"
           >
-            {storeDisplayName}
+            <CourierAvatar
+              name={storeDisplayName}
+              avatarUrl={storeData?.merchant.avatarUrl}
+              variant="store"
+              size="sm"
+            />
+            <span>{storeDisplayName}</span>
           </a>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-zinc-600">
@@ -817,29 +823,37 @@ export function PublicStorefrontPage({
           <>
             {/* Storefront Hero / Info Strip */}
             <section className="rounded-xl border border-zinc-200 bg-white p-6 flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-              <div className="space-y-2 max-w-2xl">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
-                  <span>Vitrine Local RotaJusta</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{pickupLocation.neighborhood}, Porto Alegre/RS</span>
-                  {storeData.merchant.ratingCount ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <RatingBadge
-                        avg={storeData.merchant.ratingAvg}
-                        count={storeData.merchant.ratingCount}
-                        compact
-                      />
-                    </>
-                  ) : null}
+              <div className="flex items-start gap-4 max-w-2xl">
+                <CourierAvatar
+                  name={storeDisplayName}
+                  avatarUrl={storeData.merchant.avatarUrl}
+                  variant="store"
+                  size="lg"
+                />
+                <div className="space-y-2 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+                    <span>Vitrine Local RotaJusta</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{pickupLocation.neighborhood}, Porto Alegre/RS</span>
+                    {storeData.merchant.ratingCount ? (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <RatingBadge
+                          avg={storeData.merchant.ratingAvg}
+                          count={storeData.merchant.ratingCount}
+                          compact
+                        />
+                      </>
+                    ) : null}
+                  </div>
+                  <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-zinc-950">
+                    {storeDisplayName}
+                  </h1>
+                  <p className="text-sm text-zinc-600 leading-relaxed">
+                    {storeData.storefront.storeDescription ||
+                      `Retirada em ${pickupLocation.address} (${pickupLocation.neighborhood}) com entrega urbana rápida e frete justo calculado em tempo real.`}
+                  </p>
                 </div>
-                <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-zinc-950">
-                  {storeDisplayName}
-                </h1>
-                <p className="text-sm text-zinc-600 leading-relaxed">
-                  {storeData.storefront.storeDescription ||
-                    `Retirada em ${pickupLocation.address} (${pickupLocation.neighborhood}) com entrega urbana rápida e frete justo calculado em tempo real.`}
-                </p>
               </div>
 
               <a
@@ -924,23 +938,11 @@ export function PublicStorefrontPage({
                           className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white overflow-hidden transition-transform duration-150 hover:-translate-y-0.5"
                         >
                           <div>
-                            <div className="aspect-[4/3] w-full bg-zinc-100 overflow-hidden">
-                              {isSafeImageUrl(product.imageUrl) ? (
-                                <img
-                                  src={product.imageUrl}
-                                  alt={product.name}
-                                  referrerPolicy="no-referrer"
-                                  className="h-full w-full object-cover"
-                                />
-                              ) : (
-                                <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-zinc-100 text-zinc-400">
-                                  <Package className="h-8 w-8" aria-hidden="true" />
-                                  <span className="text-xs font-medium px-3 text-center">
-                                    {product.name}
-                                  </span>
-                                </div>
-                              )}
-                            </div>
+                            <ProductImageGallery
+                              productName={product.name}
+                              imageUrl={product.imageUrl}
+                              images={product.images}
+                            />
 
                             <div className="p-4 space-y-1.5">
                               <p className="text-xs text-zinc-500">

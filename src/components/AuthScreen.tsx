@@ -55,7 +55,7 @@ import {
 import { isValidBrazilianPlate } from '../utils/courierIdentity';
 import { getFipeGroupForVehicleType } from '../utils/fipeApi';
 import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
-import { compressImageToJpeg } from '../utils/imageCompression';
+import { uploadImageToSupabaseStorage } from '../lib/supabaseStorage';
 import { getPixKeyPlaceholder, PIX_KEY_TYPES } from '../utils/pix';
 import { hasCleanMobilityDiscount } from '../utils/pricing';
 import {
@@ -204,13 +204,22 @@ export function AuthScreen({
     setRegError('');
     setIsCompressingAvatar(true);
     try {
-      const compressed = await compressImageToJpeg(file, 280, 0.72);
-      setRegAvatarUrl(compressed);
+      const publicUrl = await uploadImageToSupabaseStorage({
+        file,
+        folder: 'profiles',
+        ownerId:
+          onlyDigits(regDocument) ||
+          onlyDigits(regPhone) ||
+          regPersonType.toLowerCase(),
+        maxWidth: regPersonType === 'PJ' ? 480 : 320,
+        quality: 0.8,
+      });
+      setRegAvatarUrl(publicUrl);
     } catch (err) {
       setRegError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível processar a foto selecionada.'
+          : 'Não foi possível enviar a imagem selecionada.'
       );
     } finally {
       setIsCompressingAvatar(false);
@@ -531,6 +540,7 @@ export function AuthScreen({
           name: trimmedStoreName,
           companyLegalName: trimmedLegalName,
           businessSegment: finalSegment,
+          avatarUrl: regAvatarUrl || undefined,
           email: cleanEmail,
           acceptsMarketing,
           phone: regPhone.trim(),
@@ -601,8 +611,7 @@ export function AuthScreen({
         document: regDocument,
         documentNumber: docDigits,
         neighborhood: 'Porto Alegre',
-        avatarUrl:
-          regRole === 'entregador' ? regAvatarUrl || undefined : undefined,
+        avatarUrl: regAvatarUrl || undefined,
         vehicleType: regRole === 'entregador' ? vehicleType : undefined,
         propulsion: regRole === 'entregador' ? propulsion : undefined,
         vehicleModel:
@@ -1244,6 +1253,80 @@ export function AuthScreen({
                 />
               )}
 
+              {/* Logomarca da Loja (PJ) ou Foto de Perfil (PF / Entregador) */}
+              <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 space-y-2.5">
+                <div>
+                  <span className="block text-xs font-semibold text-zinc-800">
+                    {regChoice === 'pj_lojista'
+                      ? 'Logomarca da Loja'
+                      : 'Foto de Perfil'}{' '}
+                    <span className="font-normal text-zinc-500">
+                      (enviada ao Supabase Storage)
+                    </span>
+                  </span>
+                  <p className="text-[11px] text-zinc-500 mt-0.5">
+                    {regChoice === 'pj_lojista'
+                      ? 'Exibida ao lado do nome da sua loja na vitrine pública, ofertas e catálogo completo.'
+                      : regChoice === 'pf_entregador'
+                      ? 'Foto nítida do rosto exibida na aprovação e para conferência do cliente na corrida.'
+                      : 'Foto exibida no seu perfil e solicitações no RotaJusta.'}
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <CourierAvatar
+                    name={
+                      regName ||
+                      (regChoice === 'pj_lojista'
+                        ? companyLegalName || 'Loja'
+                        : 'Usuário')
+                    }
+                    avatarUrl={regAvatarUrl || undefined}
+                    variant={regChoice === 'pj_lojista' ? 'store' : 'person'}
+                    size="lg"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      htmlFor="reg-profile-avatar"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-50"
+                    >
+                      <Camera
+                        className="h-3.5 w-3.5 text-emerald-600"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {isCompressingAvatar
+                          ? 'Enviando imagem...'
+                          : regAvatarUrl
+                          ? regChoice === 'pj_lojista'
+                            ? 'Trocar Logomarca'
+                            : 'Trocar Foto'
+                          : regChoice === 'pj_lojista'
+                          ? 'Enviar Logomarca da Loja'
+                          : 'Enviar Foto de Perfil'}
+                      </span>
+                      <input
+                        id="reg-profile-avatar"
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => void handleAvatarFileChange(e)}
+                        className="sr-only"
+                      />
+                    </label>
+                    {regAvatarUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setRegAvatarUrl('')}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-2 text-xs font-semibold text-red-600 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Remover</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <label
                   htmlFor="reg-auth-email"
@@ -1461,63 +1544,16 @@ export function AuthScreen({
                     </p>
                   )}
 
-                  {/* Identificação Visual e Veículo (Foto, Modelo, Cor e Placa) */}
+                  {/* Identificação do Veículo (Modelo, Cor e Placa) */}
                   <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 space-y-3">
                     <div>
                       <span className="block text-xs font-bold text-zinc-900">
-                        Identificação Visual &amp; Segurança do Cliente
+                        Identificação do Veículo &amp; Segurança do Cliente
                       </span>
                       <p className="text-[11px] text-zinc-600">
-                        Sua foto, modelo/cor e placa aparecem ao cliente no momento
-                        da corrida para conferência na porta.
+                        Sua foto de perfil, modelo/cor e placa aparecem ao cliente
+                        no momento da corrida para conferência na porta.
                       </p>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                      <CourierAvatar
-                        name={regName || 'Entregador'}
-                        avatarUrl={regAvatarUrl || undefined}
-                        size="lg"
-                      />
-                      <div className="flex-1 space-y-1.5">
-                        <label
-                          htmlFor="reg-courier-avatar"
-                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-50"
-                        >
-                          <Camera
-                            className="h-3.5 w-3.5 text-emerald-600"
-                            aria-hidden="true"
-                          />
-                          <span>
-                            {isCompressingAvatar
-                              ? 'Processando foto...'
-                              : regAvatarUrl
-                              ? 'Trocar Foto do Perfil'
-                              : 'Enviar Foto do Entregador'}
-                          </span>
-                          <input
-                            id="reg-courier-avatar"
-                            type="file"
-                            accept="image/*"
-                            onChange={(e) => void handleAvatarFileChange(e)}
-                            className="sr-only"
-                          />
-                        </label>
-                        {regAvatarUrl && (
-                          <button
-                            type="button"
-                            onClick={() => setRegAvatarUrl('')}
-                            className="ml-2 inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 hover:text-red-700"
-                          >
-                            <Trash2 className="h-3 w-3" aria-hidden="true" />
-                            <span>Remover</span>
-                          </button>
-                        )}
-                        <p className="text-[11px] text-zinc-500">
-                          Foto nítida do rosto (JPG/PNG). Recomendada para agilizar
-                          a aprovação.
-                        </p>
-                      </div>
                     </div>
 
                     <FipeVehicleFields

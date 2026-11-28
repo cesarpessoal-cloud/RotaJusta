@@ -1,9 +1,13 @@
+import { useEffect, useState } from 'react';
+import { Store } from 'lucide-react';
 import { getNameInitials, normalizePlateForDisplay } from '../utils/courierIdentity';
+import { isSafeImageUrl } from '../utils/storefront';
 
 interface CourierAvatarProps {
   name?: string;
   avatarUrl?: string;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
+  variant?: 'person' | 'store';
   className?: string;
 }
 
@@ -11,28 +15,65 @@ export function CourierAvatar({
   name,
   avatarUrl,
   size = 'md',
+  variant = 'person',
   className = '',
 }: CourierAvatarProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [avatarUrl]);
+
   const sizeClasses =
     size === 'lg'
       ? 'h-16 w-16 text-lg rounded-2xl'
       : size === 'sm'
       ? 'h-9 w-9 text-xs rounded-xl'
+      : size === 'xs'
+      ? 'h-5 w-5 text-[9px] rounded-md'
       : 'h-12 w-12 text-sm rounded-xl';
 
-  if (avatarUrl) {
+  const safeUrl = isSafeImageUrl(avatarUrl) ? avatarUrl!.trim() : '';
+
+  if (safeUrl && !imgFailed) {
     return (
       <img
-        src={avatarUrl}
-        alt={`Foto de ${name || 'Entregador'}`}
-        className={`${sizeClasses} object-cover border border-zinc-200 bg-zinc-100 shrink-0 ${className}`}
+        src={safeUrl}
+        alt={
+          variant === 'store'
+            ? `Logomarca de ${name || 'Loja'}`
+            : `Foto de ${name || 'Usuário'}`
+        }
+        referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
+        className={`${sizeClasses} object-cover border border-zinc-200 bg-white shrink-0 ${className}`}
       />
+    );
+  }
+
+  if (variant === 'store') {
+    const iconSize =
+      size === 'lg'
+        ? 'h-7 w-7'
+        : size === 'sm'
+        ? 'h-4 w-4'
+        : size === 'xs'
+        ? 'h-3 w-3'
+        : 'h-5 w-5';
+
+    return (
+      <span
+        aria-label={`Logomarca padrão de ${name || 'Loja'}`}
+        className={`${sizeClasses} inline-flex items-center justify-center bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0 select-none ${className}`}
+      >
+        <Store className={iconSize} aria-hidden="true" />
+      </span>
     );
   }
 
   return (
     <span
-      aria-label={`Iniciais de ${name || 'Entregador'}`}
+      aria-label={`Iniciais de ${name || 'Usuário'}`}
       className={`${sizeClasses} inline-flex items-center justify-center bg-zinc-900 text-emerald-400 font-display font-bold border border-zinc-800 shrink-0 select-none ${className}`}
     >
       {getNameInitials(name)}

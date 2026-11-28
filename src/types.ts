@@ -73,6 +73,7 @@ export interface StoreProduct {
   description: string;
   price: number;
   imageUrl?: string;
+  images?: string[];
   recommendedVehicle: VehicleType;
   category?: string;
   active: boolean;

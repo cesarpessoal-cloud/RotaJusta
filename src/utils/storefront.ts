@@ -102,6 +102,8 @@ export function normalizeStorefrontVehicle(
   return 'Moto';
 }
 
+export const MAX_PRODUCT_IMAGES = 4;
+
 export function isSafeImageUrl(url?: string | null): boolean {
   if (!url) return false;
   const trimmed = url.trim();
@@ -112,6 +114,47 @@ export function isSafeImageUrl(url?: string | null): boolean {
     trimmed.startsWith('data:image/') ||
     trimmed.startsWith('/')
   );
+}
+
+export function normalizeProductImages(
+  rawImages?: unknown,
+  fallbackImageUrl?: string | null
+): string[] {
+  let list: unknown[] = [];
+
+  if (Array.isArray(rawImages)) {
+    list = rawImages;
+  } else if (typeof rawImages === 'string' && rawImages.trim()) {
+    try {
+      const parsed = JSON.parse(rawImages);
+      if (Array.isArray(parsed)) {
+        list = parsed;
+      }
+    } catch {
+      list = [rawImages];
+    }
+  }
+
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!isSafeImageUrl(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    deduped.push(trimmed);
+    if (deduped.length >= MAX_PRODUCT_IMAGES) break;
+  }
+
+  if (deduped.length === 0 && typeof fallbackImageUrl === 'string') {
+    const trimmedFallback = fallbackImageUrl.trim();
+    if (isSafeImageUrl(trimmedFallback)) {
+      deduped.push(trimmedFallback);
+    }
+  }
+
+  return deduped;
 }
 
 export function getStorefrontVehicleRank(vehicle: VehicleType): number {
@@ -212,24 +255,25 @@ export function decodeStorefrontMetaFromCompanyName(
             : undefined,
         products: rawProducts
           .filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string')
-          .map((p) => ({
-            id: p.id,
-            name: p.name,
-            description: typeof p.description === 'string' ? p.description : '',
-            price: Math.max(0, Number(p.price) || 0),
-            imageUrl:
-              typeof p.imageUrl === 'string' && p.imageUrl.trim()
-                ? p.imageUrl
-                : undefined,
-            recommendedVehicle: p.recommendedVehicle || 'Moto',
-            active: p.active !== false,
-            createdAt:
-              typeof p.createdAt === 'string'
-                ? p.createdAt
-                : new Date().toISOString(),
-            updatedAt:
-              typeof p.updatedAt === 'string' ? p.updatedAt : undefined,
-          })),
+          .map((p) => {
+            const imgs = normalizeProductImages(p.images, p.imageUrl);
+            return {
+              id: p.id,
+              name: p.name,
+              description: typeof p.description === 'string' ? p.description : '',
+              price: Math.max(0, Number(p.price) || 0),
+              imageUrl: imgs[0] || undefined,
+              images: imgs.length > 0 ? imgs : undefined,
+              recommendedVehicle: p.recommendedVehicle || 'Moto',
+              active: p.active !== false,
+              createdAt:
+                typeof p.createdAt === 'string'
+                  ? p.createdAt
+                  : new Date().toISOString(),
+              updatedAt:
+                typeof p.updatedAt === 'string' ? p.updatedAt : undefined,
+            };
+          }),
       };
     } catch {
       parsedStorefront = undefined;
@@ -267,17 +311,21 @@ export function encodeStorefrontMetaInCompanyName(
       Number.isFinite(storefront.storeLng)
         ? storefront.storeLng
         : undefined,
-    products: (storefront.products || []).map((p) => ({
-      id: p.id,
-      name: p.name.trim(),
-      description: p.description.trim(),
-      price: Number(Math.max(0, p.price).toFixed(2)),
-      imageUrl: p.imageUrl?.trim() || undefined,
-      recommendedVehicle: p.recommendedVehicle,
-      active: Boolean(p.active),
-      createdAt: p.createdAt,
-      updatedAt: p.updatedAt,
-    })),
+    products: (storefront.products || []).map((p) => {
+      const imgs = normalizeProductImages(p.images, p.imageUrl);
+      return {
+        id: p.id,
+        name: p.name.trim(),
+        description: p.description.trim(),
+        price: Number(Math.max(0, p.price).toFixed(2)),
+        imageUrl: imgs[0] || undefined,
+        images: imgs.length > 0 ? imgs : undefined,
+        recommendedVehicle: p.recommendedVehicle,
+        active: Boolean(p.active),
+        createdAt: p.createdAt,
+        updatedAt: p.updatedAt,
+      };
+    }),
   };
 
   const encoded = `${VITRINE_META_MARKER}${JSON.stringify(compact)}`;

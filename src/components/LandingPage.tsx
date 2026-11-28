@@ -58,6 +58,7 @@ import {
 } from '../utils/vehicleCompatibility';
 import { AddressAutocompleteFields } from './AddressAutocompleteFields';
 import { RegProfileChoice } from './AuthScreen';
+import { CourierAvatar } from './CourierAvatar';
 import type { EcommerceCatalogSelection } from './EcommerceCatalogPage';
 import { LegalDocTab, LegalModal } from './LegalModal';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -1110,7 +1111,8 @@ export function LandingPage({
                 <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-6">
                   {featuredOffers.map(({ store, product, resolvedSegment }) => {
                     const imgBroken = Boolean(failedProductImgIds[product.id]);
-                    const safeImg = isSafeImageUrl(product.imageUrl);
+                    const coverUrl = product.imageUrl || product.images?.[0];
+                    const safeImg = isSafeImageUrl(coverUrl);
 
                     return (
                       <article
@@ -1121,7 +1123,7 @@ export function LandingPage({
                           <div className="aspect-[4/3] w-full bg-zinc-100 overflow-hidden">
                             {safeImg && !imgBroken ? (
                               <img
-                                src={product.imageUrl}
+                                src={coverUrl}
                                 alt={product.name}
                                 referrerPolicy="no-referrer"
                                 onError={() =>
@@ -1147,7 +1149,7 @@ export function LandingPage({
 
                           <div className="p-2.5 space-y-1">
                             <div
-                              className="text-[11px] font-medium text-zinc-500 truncate"
+                              className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 min-w-0"
                               title={`${store.storeName}${
                                 resolvedSegment ? ` · ${resolvedSegment}` : ''
                               }`}
@@ -1157,11 +1159,21 @@ export function LandingPage({
                                 onClick={() =>
                                   onOpenStorefront(store.merchantId, product.id)
                                 }
-                                className="font-semibold text-emerald-700 hover:underline"
+                                className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:underline min-w-0 truncate"
                               >
-                                {store.storeName}
+                                <CourierAvatar
+                                  name={store.storeName}
+                                  avatarUrl={store.storeLogoUrl}
+                                  variant="store"
+                                  size="xs"
+                                />
+                                <span className="truncate">{store.storeName}</span>
                               </button>
-                              {resolvedSegment ? ` · ${resolvedSegment}` : ''}
+                              {resolvedSegment ? (
+                                <span className="truncate shrink-0 max-w-[45%]">
+                                  · {resolvedSegment}
+                                </span>
+                              ) : null}
                             </div>
 
                             <h3 className="font-display text-xs sm:text-sm font-bold text-zinc-950 leading-snug line-clamp-1">

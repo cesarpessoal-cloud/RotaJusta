@@ -1,8 +1,7 @@
-export async function compressImageToJpeg(
+async function loadCompressedCanvas(
   file: File,
-  maxWidth = 600,
-  quality = 0.72
-): Promise<string> {
+  maxWidth: number
+): Promise<HTMLCanvasElement> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Selecione um arquivo de imagem válido (JPG, PNG, WEBP).');
   }
@@ -44,5 +43,51 @@ export async function compressImageToJpeg(
   ctx.fillRect(0, 0, targetWidth, targetHeight);
   ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
 
+  return canvas;
+}
+
+function dataUrlToBlob(dataUrl: string): Blob {
+  const parts = dataUrl.split(',');
+  const mimeMatch = parts[0].match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const binary = atob(parts[1] || '');
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+export async function compressImageToJpeg(
+  file: File,
+  maxWidth = 600,
+  quality = 0.72
+): Promise<string> {
+  const canvas = await loadCompressedCanvas(file, maxWidth);
   return canvas.toDataURL('image/jpeg', quality);
+}
+
+export async function compressImageToBlob(
+  file: File,
+  maxWidth = 720,
+  quality = 0.8
+): Promise<{ blob: Blob; dataUrl: string }> {
+  const canvas = await loadCompressedCanvas(file, maxWidth);
+  const dataUrl = canvas.toDataURL('image/jpeg', quality);
+
+  const blob = await new Promise<Blob>((resolve) => {
+    canvas.toBlob(
+      (result) => {
+        if (result) {
+          resolve(result);
+        } else {
+          resolve(dataUrlToBlob(dataUrl));
+        }
+      },
+      'image/jpeg',
+      quality
+    );
+  });
+
+  return { blob, dataUrl };
 }

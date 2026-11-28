@@ -11,7 +11,6 @@ import {
   Mail,
   Phone,
   QrCode,
-  Shield,
   ShieldCheck,
   ShieldOff,
   Trash2,
@@ -38,7 +37,7 @@ import { isValidBrazilianPlate } from '../utils/courierIdentity';
 import { getFipeGroupForVehicleType } from '../utils/fipeApi';
 import { formatCpfOrCnpj } from '../utils/documentValidation';
 import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
-import { compressImageToJpeg } from '../utils/imageCompression';
+import { uploadImageToSupabaseStorage } from '../lib/supabaseStorage';
 import {
   getPixKeyPlaceholder,
   inferPixKeyType,
@@ -226,11 +225,12 @@ export function MyAccountModal({
         email: emailInput.trim() ? normalizeEmail(emailInput) : '',
         acceptsMarketing: acceptsMarketingInput,
         businessSegment: resolvedSegment,
+        avatarUrl: avatarUrlInput.trim() || null,
       });
       onProfileUpdated(updated, 'Dados de perfil e e-mail salvos no Supabase.');
       setBasicMsg({
         type: 'ok',
-        text: 'Nome, e-mail e dados da conta atualizados com sucesso.',
+        text: 'Dados da conta e imagem atualizados com sucesso.',
       });
     } catch (err) {
       setBasicMsg({
@@ -277,22 +277,37 @@ export function MyAccountModal({
     }
   };
 
-  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    targetFeedback: 'basic' | 'vehicle' = 'vehicle'
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setVehicleMsg(null);
+    if (targetFeedback === 'basic') {
+      setBasicMsg(null);
+    } else {
+      setVehicleMsg(null);
+    }
     setIsCompressingAvatar(true);
     try {
-      const compressed = await compressImageToJpeg(file, 280, 0.72);
-      setAvatarUrlInput(compressed);
-    } catch (err) {
-      setVehicleMsg({
-        type: 'err',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Erro ao processar foto do entregador.',
+      const publicUrl = await uploadImageToSupabaseStorage({
+        file,
+        folder: 'profiles',
+        ownerId: currentUser.id,
+        maxWidth: currentUser.personType === 'PJ' ? 480 : 320,
+        quality: 0.8,
       });
+      setAvatarUrlInput(publicUrl);
+    } catch (err) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Erro ao enviar imagem para o Supabase Storage.';
+      if (targetFeedback === 'basic') {
+        setBasicMsg({ type: 'err', text: message });
+      } else {
+        setVehicleMsg({ type: 'err', text: message });
+      }
     } finally {
       setIsCompressingAvatar(false);
       e.target.value = '';
@@ -621,9 +636,12 @@ export function MyAccountModal({
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-zinc-200 bg-white px-5 py-4 sm:px-6">
           <div className="flex items-center gap-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700">
-              <Shield className="h-4.5 w-4.5" aria-hidden="true" />
-            </span>
+            <CourierAvatar
+              name={currentUser.businessName || currentUser.name}
+              avatarUrl={avatarUrlInput || currentUser.avatarUrl}
+              variant={currentUser.personType === 'PJ' ? 'store' : 'person'}
+              size="sm"
+            />
             <div>
               <h2 className="font-display text-lg font-bold text-zinc-900">
                 Minha Conta e Segurança
@@ -744,6 +762,70 @@ export function MyAccountModal({
               </div>
             </div>
 
+            {!isCourierProfile && (
+              <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-2.5">
+                <div>
+                  <span className="block text-xs font-semibold text-zinc-800">
+                    {currentUser.personType === 'PJ'
+                      ? 'Logomarca da Loja'
+                      : 'Foto de Perfil'}
+                  </span>
+                  <p className="text-[11px] text-zinc-500 mt-0.5">
+                    {currentUser.personType === 'PJ'
+                      ? 'Exibida ao lado do nome da loja na vitrine pública, ofertas e catálogo completo.'
+                      : 'Exibida no seu painel e na identificação do seu cadastro.'}
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  <CourierAvatar
+                    name={nameInput || currentUser.businessName || currentUser.name}
+                    avatarUrl={avatarUrlInput || undefined}
+                    variant={currentUser.personType === 'PJ' ? 'store' : 'person'}
+                    size="lg"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      htmlFor="acc-basic-avatar"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-100"
+                    >
+                      <Camera
+                        className="h-3.5 w-3.5 text-emerald-600"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {isCompressingAvatar
+                          ? 'Enviando imagem...'
+                          : avatarUrlInput
+                          ? currentUser.personType === 'PJ'
+                            ? 'Alterar Logomarca'
+                            : 'Alterar Foto'
+                          : currentUser.personType === 'PJ'
+                          ? 'Enviar Logomarca da Loja'
+                          : 'Enviar Foto de Perfil'}
+                      </span>
+                      <input
+                        id="acc-basic-avatar"
+                        type="file"
+                        accept="image/*"
+                        onChange={(e) => void handleAvatarUpload(e, 'basic')}
+                        className="sr-only"
+                      />
+                    </label>
+                    {avatarUrlInput && (
+                      <button
+                        type="button"
+                        onClick={() => setAvatarUrlInput('')}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Remover</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {currentUser.role === 'lojista' && (
               <BusinessSegmentField
                 idPrefix="acc"
@@ -833,10 +915,10 @@ export function MyAccountModal({
             <div className="flex justify-end">
               <button
                 type="submit"
-                disabled={isSavingBasic}
+                disabled={isSavingBasic || isCompressingAvatar}
                 className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
               >
-                {isSavingBasic ? 'Salvando...' : 'Salvar Nome e E-mail'}
+                {isSavingBasic ? 'Salvando...' : 'Salvar Dados da Conta'}
               </button>
             </div>
           </form>
@@ -890,7 +972,7 @@ export function MyAccountModal({
                         id="acc-courier-avatar"
                         type="file"
                         accept="image/*"
-                        onChange={(e) => void handleAvatarUpload(e)}
+                        onChange={(e) => void handleAvatarUpload(e, 'vehicle')}
                         className="sr-only"
                       />
                     </label>

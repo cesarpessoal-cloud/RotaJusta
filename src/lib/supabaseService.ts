@@ -38,6 +38,7 @@ import {
   encodeStorefrontOrderTag,
   formatStorefrontItemsSummaryText,
   isPessoaJuridicaProfile,
+  normalizeProductImages,
   normalizeStorefrontVehicle,
 } from '../utils/storefront';
 import { normalizePlateForDisplay } from '../utils/courierIdentity';
@@ -174,6 +175,7 @@ interface DbProductRow {
   description: string | null;
   price: number | string | null;
   image_url: string | null;
+  images?: unknown;
   recommended_vehicle: string | null;
   is_active: boolean | null;
   category?: string | null;
@@ -183,6 +185,7 @@ const BASE_PRODUCT_COLUMNS =
   'id, profile_id, name, description, price, image_url, recommended_vehicle, is_active';
 
 let supportsProductCategoryColumn: boolean | null = null;
+let supportsProductImagesColumn: boolean | null = null;
 
 function isMissingProductCategoryError(
   err: { code?: string; message?: string } | null
@@ -192,16 +195,29 @@ function isMissingProductCategoryError(
   return msg.includes('category');
 }
 
-function buildProductColumns(includeCategory: boolean): string {
-  return includeCategory
-    ? `${BASE_PRODUCT_COLUMNS}, category`
-    : BASE_PRODUCT_COLUMNS;
+function isMissingProductImagesError(
+  err: { code?: string; message?: string } | null
+): boolean {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return msg.includes('images');
+}
+
+function buildProductColumns(
+  includeCategory: boolean,
+  includeImages: boolean
+): string {
+  const parts = [BASE_PRODUCT_COLUMNS];
+  if (includeCategory) parts.push('category');
+  if (includeImages) parts.push('images');
+  return parts.join(', ');
 }
 
 async function runProductQuery<T>(
   runner: (
     cols: string,
-    includeCategory: boolean
+    includeCategory: boolean,
+    includeImages: boolean
   ) => PromiseLike<{
     data: unknown;
     error: { code?: string; message: string } | null;
@@ -210,36 +226,55 @@ async function runProductQuery<T>(
   data: T | null;
   error: { code?: string; message: string } | null;
 }> {
-  const includeCategory = supportsProductCategoryColumn !== false;
-  const cols = buildProductColumns(includeCategory);
-  const res = await runner(cols, includeCategory);
-  if (!res.error) {
-    if (includeCategory) supportsProductCategoryColumn = true;
-    return res as { data: T | null; error: null };
+  let includeCategory = supportsProductCategoryColumn !== false;
+  let includeImages = supportsProductImagesColumn !== false;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const cols = buildProductColumns(includeCategory, includeImages);
+    const res = await runner(cols, includeCategory, includeImages);
+    if (!res.error) {
+      if (includeCategory) supportsProductCategoryColumn = true;
+      if (includeImages) supportsProductImagesColumn = true;
+      return res as { data: T | null; error: null };
+    }
+
+    let retried = false;
+    if (includeCategory && isMissingProductCategoryError(res.error)) {
+      supportsProductCategoryColumn = false;
+      includeCategory = false;
+      retried = true;
+    }
+    if (includeImages && isMissingProductImagesError(res.error)) {
+      supportsProductImagesColumn = false;
+      includeImages = false;
+      retried = true;
+    }
+    if (!retried) {
+      return res as {
+        data: T | null;
+        error: { code?: string; message: string } | null;
+      };
+    }
   }
-  if (includeCategory && isMissingProductCategoryError(res.error)) {
-    supportsProductCategoryColumn = false;
-    const fallbackCols = buildProductColumns(false);
-    const fallback = await runner(fallbackCols, false);
-    return fallback as {
-      data: T | null;
-      error: { code?: string; message: string } | null;
-    };
-  }
-  return res as {
+
+  const fallbackCols = buildProductColumns(false, false);
+  const fallback = await runner(fallbackCols, false, false);
+  return fallback as {
     data: T | null;
     error: { code?: string; message: string } | null;
   };
 }
 
 function normalizeProductFromDbRow(row: DbProductRow): StoreProduct {
+  const resolvedImages = normalizeProductImages(row.images, row.image_url);
   return {
     id: row.id,
     profileId: row.profile_id,
     name: row.name,
     description: row.description || '',
     price: Math.max(0, Number(row.price) || 0),
-    imageUrl: row.image_url?.trim() || undefined,
+    imageUrl: resolvedImages[0] || undefined,
+    images: resolvedImages.length > 0 ? resolvedImages : undefined,
     category: row.category?.trim() || undefined,
     recommendedVehicle: normalizeStorefrontVehicle(row.recommended_vehicle),
     active: row.is_active !== false,
@@ -793,10 +828,14 @@ async function fetchStopsForDeliveries(
 const BASE_SAFE_PROFILE_COLUMNS =
   'id, name, phone, email, pix_key, person_type, document_number, company_legal_name, role, vehicle_type, propulsion, max_radius_km, cnh_ear, status, two_factor_enabled, rating_avg, rating_count, is_online, created_at';
 
+const COURIER_VEHICLE_IDENTITY_COLUMNS =
+  'vehicle_model, vehicle_color, vehicle_plate';
+
 const COURIER_IDENTITY_COLUMNS =
   'avatar_url, vehicle_model, vehicle_color, vehicle_plate';
 
 let supportsAcceptsMarketingColumn: boolean | null = null;
+let supportsAvatarUrlColumn: boolean | null = null;
 let supportsCourierIdentityColumns: boolean | null = null;
 let supportsBusinessSegmentColumn: boolean | null = null;
 
@@ -808,16 +847,32 @@ function isMissingAcceptsMarketingError(
   return msg.includes('accepts_marketing');
 }
 
-function isMissingCourierIdentityColumnError(
+function isMissingAvatarUrlError(
+  err: { code?: string; message?: string } | null
+): boolean {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return msg.includes('avatar_url');
+}
+
+function isMissingCourierVehicleIdentityColumnError(
   err: { code?: string; message?: string } | null
 ): boolean {
   if (!err) return false;
   const msg = (err.message || '').toLowerCase();
   return (
-    msg.includes('avatar_url') ||
     msg.includes('vehicle_model') ||
     msg.includes('vehicle_color') ||
     msg.includes('vehicle_plate')
+  );
+}
+
+function isMissingCourierIdentityColumnError(
+  err: { code?: string; message?: string } | null
+): boolean {
+  return (
+    isMissingAvatarUrlError(err) ||
+    isMissingCourierVehicleIdentityColumnError(err)
   );
 }
 
@@ -832,11 +887,13 @@ function isMissingBusinessSegmentError(
 function buildProfileColumns(
   includeMarketing: boolean,
   includeIdentity: boolean,
-  includeBusinessSegment: boolean
+  includeBusinessSegment: boolean,
+  includeAvatar = true
 ): string {
   const parts = [BASE_SAFE_PROFILE_COLUMNS];
   if (includeMarketing) parts.push('accepts_marketing');
-  if (includeIdentity) parts.push(COURIER_IDENTITY_COLUMNS);
+  if (includeAvatar) parts.push('avatar_url');
+  if (includeIdentity) parts.push(COURIER_VEHICLE_IDENTITY_COLUMNS);
   if (includeBusinessSegment) parts.push('business_segment');
   return parts.join(', ');
 }
@@ -846,7 +903,8 @@ async function runProfileQuery<T>(
     cols: string,
     includeMarketing: boolean,
     includeIdentity: boolean,
-    includeBusinessSegment: boolean
+    includeBusinessSegment: boolean,
+    includeAvatar: boolean
   ) => PromiseLike<{
     data: unknown;
     error: { code?: string; message: string } | null;
@@ -856,23 +914,27 @@ async function runProfileQuery<T>(
   error: { code?: string; message: string } | null;
 }> {
   let includeMarketing = supportsAcceptsMarketingColumn !== false;
+  let includeAvatar = supportsAvatarUrlColumn !== false;
   let includeIdentity = supportsCourierIdentityColumns !== false;
   let includeBusinessSegment = supportsBusinessSegmentColumn !== false;
 
-  for (let attempt = 0; attempt < 4; attempt += 1) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
     const cols = buildProfileColumns(
       includeMarketing,
       includeIdentity,
-      includeBusinessSegment
+      includeBusinessSegment,
+      includeAvatar
     );
     const res = await runner(
       cols,
       includeMarketing,
       includeIdentity,
-      includeBusinessSegment
+      includeBusinessSegment,
+      includeAvatar
     );
     if (!res.error) {
       if (includeMarketing) supportsAcceptsMarketingColumn = true;
+      if (includeAvatar) supportsAvatarUrlColumn = true;
       if (includeIdentity) supportsCourierIdentityColumns = true;
       if (includeBusinessSegment) supportsBusinessSegmentColumn = true;
       return res as { data: T | null; error: null };
@@ -884,7 +946,15 @@ async function runProfileQuery<T>(
       includeMarketing = false;
       retried = true;
     }
-    if (includeIdentity && isMissingCourierIdentityColumnError(res.error)) {
+    if (includeAvatar && isMissingAvatarUrlError(res.error)) {
+      supportsAvatarUrlColumn = false;
+      includeAvatar = false;
+      retried = true;
+    }
+    if (
+      includeIdentity &&
+      isMissingCourierVehicleIdentityColumnError(res.error)
+    ) {
       supportsCourierIdentityColumns = false;
       includeIdentity = false;
       retried = true;
@@ -903,8 +973,8 @@ async function runProfileQuery<T>(
     }
   }
 
-  const finalCols = buildProfileColumns(false, false, false);
-  const fallback = await runner(finalCols, false, false, false);
+  const finalCols = buildProfileColumns(false, false, false, false);
+  const fallback = await runner(finalCols, false, false, false, false);
   return fallback as {
     data: T | null;
     error: { code?: string; message: string } | null;
@@ -1164,24 +1234,49 @@ export async function fetchAllProfiles(): Promise<Profile[]> {
  * para exibir notas (estrelas) e identificar remetentes/condutores nas avaliações.
  */
 export async function fetchPublicProfilesDirectory(): Promise<Profile[]> {
-  if (supportsCourierIdentityColumns !== false) {
+  let includeIdentity = supportsCourierIdentityColumns !== false;
+  let includeAvatar = supportsAvatarUrlColumn !== false;
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const extraCols: string[] = [];
+    if (includeAvatar) extraCols.push('avatar_url');
+    if (includeIdentity) extraCols.push(COURIER_VEHICLE_IDENTITY_COLUMNS);
+    const selectCols =
+      extraCols.length > 0
+        ? `${PUBLIC_DIRECTORY_COLUMNS}, ${extraCols.join(', ')}`
+        : PUBLIC_DIRECTORY_COLUMNS;
+
     const { data, error } = await supabase
       .from('profiles')
-      .select(`${PUBLIC_DIRECTORY_COLUMNS}, ${COURIER_IDENTITY_COLUMNS}`)
+      .select(selectCols)
       .order('created_at', { ascending: false });
 
     if (!error) {
-      supportsCourierIdentityColumns = true;
-      const normalized = ((data || []) as DbProfileRow[]).map(
+      if (includeAvatar) supportsAvatarUrlColumn = true;
+      if (includeIdentity) supportsCourierIdentityColumns = true;
+      const normalized = ((data || []) as unknown as DbProfileRow[]).map(
         normalizeProfileFromRow
       );
       return attachProductsToProfiles(normalized);
     }
 
-    if (!isMissingCourierIdentityColumnError(error)) {
+    let retried = false;
+    if (includeAvatar && isMissingAvatarUrlError(error)) {
+      supportsAvatarUrlColumn = false;
+      includeAvatar = false;
+      retried = true;
+    }
+    if (
+      includeIdentity &&
+      isMissingCourierVehicleIdentityColumnError(error)
+    ) {
+      supportsCourierIdentityColumns = false;
+      includeIdentity = false;
+      retried = true;
+    }
+    if (!retried) {
       throw new Error(error.message);
     }
-    supportsCourierIdentityColumns = false;
   }
 
   const { data, error } = await supabase
@@ -1390,9 +1485,7 @@ export async function insertProfileInSupabase(
       : isDriverOrCourier && profile.plate?.trim()
       ? normalizePlateForDisplay(profile.plate) || null
       : null;
-  const cleanAvatarUrl = isDriverOrCourier
-    ? profile.avatarUrl?.trim() || null
-    : null;
+  const cleanAvatarUrl = profile.avatarUrl?.trim() || null;
 
   const fallbackMetaEncoded =
     isDriverOrCourier && resolvedPersonType !== 'PJ'
@@ -1433,7 +1526,13 @@ export async function insertProfileInSupabase(
   };
 
   const { data, error } = await runProfileQuery<DbProfileRow>(
-    (cols, includeMarketing, includeIdentity, includeBusinessSegment) => {
+    (
+      cols,
+      includeMarketing,
+      includeIdentity,
+      includeBusinessSegment,
+      includeAvatar
+    ) => {
       const insertPayload: Record<string, unknown> = {
         ...basePayload,
       };
@@ -1446,8 +1545,10 @@ export async function insertProfileInSupabase(
             ? profile.businessSegment?.trim() || null
             : null;
       }
-      if (includeIdentity) {
+      if (includeAvatar) {
         insertPayload.avatar_url = cleanAvatarUrl;
+      }
+      if (includeIdentity) {
         insertPayload.vehicle_model = cleanVehicleModel;
         insertPayload.vehicle_color = cleanVehicleColor;
         insertPayload.vehicle_plate = cleanVehiclePlate;
@@ -1597,9 +1698,7 @@ export async function adminUpdateProfileInSupabase(
   const cleanVehiclePlate = isDriverOrCourier
     ? normalizePlateForDisplay(input.plate) || null
     : null;
-  const cleanAvatarUrl = isDriverOrCourier
-    ? input.avatarUrl?.trim() || null
-    : null;
+  const cleanAvatarUrl = input.avatarUrl?.trim() || null;
 
   const fallbackMetaEncoded =
     isDriverOrCourier && input.personType !== 'PJ'
@@ -1659,7 +1758,13 @@ export async function adminUpdateProfileInSupabase(
   }
 
   const { data, error } = await runProfileQuery(
-    (cols, includeMarketing, includeIdentity, includeBusinessSegment) => {
+    (
+      cols,
+      includeMarketing,
+      includeIdentity,
+      includeBusinessSegment,
+      includeAvatar
+    ) => {
       const updatePayload: Record<string, unknown> = {
         ...basePayload,
       };
@@ -1672,8 +1777,10 @@ export async function adminUpdateProfileInSupabase(
             ? input.businessSegment?.trim() || null
             : null;
       }
-      if (includeIdentity) {
+      if (includeAvatar && input.avatarUrl !== undefined) {
         updatePayload.avatar_url = cleanAvatarUrl;
+      }
+      if (includeIdentity) {
         updatePayload.vehicle_model = cleanVehicleModel;
         updatePayload.vehicle_color = cleanVehicleColor;
         updatePayload.vehicle_plate = cleanVehiclePlate;
@@ -1745,10 +1852,18 @@ export async function updateCourierIdentityInSupabase(params: {
   };
 
   const { data, error } = await runProfileQuery(
-    (cols, _includeMarketing, includeIdentity) => {
+    (
+      cols,
+      _includeMarketing,
+      includeIdentity,
+      _includeBusinessSegment,
+      includeAvatar
+    ) => {
       const updatePayload: Record<string, unknown> = { ...basePayload };
-      if (includeIdentity) {
+      if (includeAvatar) {
         updatePayload.avatar_url = cleanAvatar;
+      }
+      if (includeIdentity) {
         updatePayload.vehicle_model = cleanModel || null;
         updatePayload.vehicle_color = cleanColor || null;
         updatePayload.vehicle_plate = cleanPlate;
@@ -2124,6 +2239,7 @@ export async function updateBasicAccountInfoInSupabase(params: {
   email: string;
   acceptsMarketing?: boolean;
   businessSegment?: string;
+  avatarUrl?: string | null;
 }): Promise<Profile> {
   const cleanEmail = normalizeEmail(params.email || '');
   if (cleanEmail) {
@@ -2136,7 +2252,13 @@ export async function updateBasicAccountInfoInSupabase(params: {
   };
 
   const { data, error } = await runProfileQuery(
-    (cols, includeMarketing, _includeIdentity, includeBusinessSegment) => {
+    (
+      cols,
+      includeMarketing,
+      _includeIdentity,
+      includeBusinessSegment,
+      includeAvatar
+    ) => {
       const updatePayload: Record<string, unknown> = { ...basePayload };
       if (includeMarketing && params.acceptsMarketing !== undefined) {
         updatePayload.accepts_marketing = Boolean(params.acceptsMarketing);
@@ -2144,6 +2266,9 @@ export async function updateBasicAccountInfoInSupabase(params: {
       if (includeBusinessSegment && params.businessSegment !== undefined) {
         updatePayload.business_segment =
           params.businessSegment.trim() || null;
+      }
+      if (includeAvatar && params.avatarUrl !== undefined) {
+        updatePayload.avatar_url = params.avatarUrl?.trim() || null;
       }
       return supabase
         .from('profiles')
@@ -3152,22 +3277,31 @@ export async function upsertStoreProductInSupabase(params: {
 
   await assertApprovedPjStorefrontOwner(cleanProfileId);
 
+  const resolvedImages = normalizeProductImages(
+    params.product.images,
+    params.product.imageUrl
+  );
+
   const basePayload: Record<string, unknown> = {
     id: params.product.id,
     profile_id: cleanProfileId,
     name: params.product.name.trim(),
     description: params.product.description.trim() || null,
     price: Number(Math.max(0, params.product.price).toFixed(2)),
-    image_url: params.product.imageUrl?.trim() || null,
+    image_url: resolvedImages[0] || null,
     recommended_vehicle: params.product.recommendedVehicle,
     is_active: Boolean(params.product.active),
   };
 
   const { data, error } = await runProductQuery<DbProductRow>(
-    (cols, includeCategory) => {
-      const payload = includeCategory
-        ? { ...basePayload, category: params.product.category?.trim() || null }
-        : basePayload;
+    (cols, includeCategory, includeImages) => {
+      const payload: Record<string, unknown> = { ...basePayload };
+      if (includeCategory) {
+        payload.category = params.product.category?.trim() || null;
+      }
+      if (includeImages) {
+        payload.images = resolvedImages;
+      }
       return supabase
         .from('products')
         .upsert(payload, { onConflict: 'id' })
@@ -3318,25 +3452,44 @@ export async function fetchPublicMerchantStorefrontInSupabase(
 
   const baseCols =
     'id, name, phone, person_type, document_number, company_legal_name, role, pix_key, rating_avg, rating_count, status, created_at';
-  let rowRes = await supabase
-    .from('profiles')
-    .select(
-      supportsBusinessSegmentColumn !== false
-        ? `${baseCols}, business_segment`
-        : baseCols
-    )
-    .eq('id', cleanId)
-    .maybeSingle();
 
-  if (rowRes.error && isMissingBusinessSegmentError(rowRes.error)) {
-    supportsBusinessSegmentColumn = false;
+  let includeSeg = supportsBusinessSegmentColumn !== false;
+  let includeAvatar = supportsAvatarUrlColumn !== false;
+  let rowRes: {
+    data: unknown;
+    error: { code?: string; message: string } | null;
+  } = { data: null, error: null };
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const extra: string[] = [];
+    if (includeSeg) extra.push('business_segment');
+    if (includeAvatar) extra.push('avatar_url');
+    const cols = extra.length > 0 ? `${baseCols}, ${extra.join(', ')}` : baseCols;
+
     rowRes = await supabase
       .from('profiles')
-      .select(baseCols)
+      .select(cols)
       .eq('id', cleanId)
       .maybeSingle();
-  } else if (!rowRes.error && supportsBusinessSegmentColumn !== false) {
-    supportsBusinessSegmentColumn = true;
+
+    if (!rowRes.error) {
+      if (includeSeg) supportsBusinessSegmentColumn = true;
+      if (includeAvatar) supportsAvatarUrlColumn = true;
+      break;
+    }
+
+    let retried = false;
+    if (includeSeg && isMissingBusinessSegmentError(rowRes.error)) {
+      supportsBusinessSegmentColumn = false;
+      includeSeg = false;
+      retried = true;
+    }
+    if (includeAvatar && isMissingAvatarUrlError(rowRes.error)) {
+      supportsAvatarUrlColumn = false;
+      includeAvatar = false;
+      retried = true;
+    }
+    if (!retried) break;
   }
 
   if (rowRes.error) {
@@ -3403,6 +3556,7 @@ export async function fetchPublicMerchantStorefrontInSupabase(
 export interface PublicActiveStorefrontListing {
   merchantId: string;
   storeName: string;
+  storeLogoUrl?: string;
   businessSegment?: string;
   storeDescription?: string;
   storeAddress: string;
@@ -3423,38 +3577,58 @@ export interface PublicLandingCatalogData {
 /**
  * Consulta pública do Comércio Local no RotaJusta:
  * carrega os produtos ativos da tabela `public.products` (`is_active = true`)
- * e associa ao nome, segmento e localização da loja parceira aprovada (sem expor CPF/CNPJ, telefone ou PIN).
+ * e associa ao nome, logo, segmento e localização da loja parceira aprovada (sem expor CPF/CNPJ, telefone ou PIN).
  */
 export async function fetchPublicLandingCatalogInSupabase(): Promise<PublicLandingCatalogData> {
   const baseStoreProfileCols =
     'id, name, person_type, document_number, company_legal_name, role, pix_key, rating_avg, rating_count, status, created_at';
 
   const fetchStoreProfiles = async () => {
-    const includeSeg = supportsBusinessSegmentColumn !== false;
-    const cols = includeSeg
-      ? `${baseStoreProfileCols}, business_segment`
-      : baseStoreProfileCols;
-    const res = await supabase
-      .from('profiles')
-      .select(cols)
-      .eq('status', 'aprovado')
-      .eq('role', 'lojista')
-      .order('created_at', { ascending: false });
+    let includeSeg = supportsBusinessSegmentColumn !== false;
+    let includeAvatar = supportsAvatarUrlColumn !== false;
 
-    if (!res.error) {
-      if (includeSeg) supportsBusinessSegmentColumn = true;
-      return res;
-    }
-    if (includeSeg && isMissingBusinessSegmentError(res.error)) {
-      supportsBusinessSegmentColumn = false;
-      return supabase
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const extra: string[] = [];
+      if (includeSeg) extra.push('business_segment');
+      if (includeAvatar) extra.push('avatar_url');
+      const cols =
+        extra.length > 0
+          ? `${baseStoreProfileCols}, ${extra.join(', ')}`
+          : baseStoreProfileCols;
+
+      const res = await supabase
         .from('profiles')
-        .select(baseStoreProfileCols)
+        .select(cols)
         .eq('status', 'aprovado')
         .eq('role', 'lojista')
         .order('created_at', { ascending: false });
+
+      if (!res.error) {
+        if (includeSeg) supportsBusinessSegmentColumn = true;
+        if (includeAvatar) supportsAvatarUrlColumn = true;
+        return res;
+      }
+
+      let retried = false;
+      if (includeSeg && isMissingBusinessSegmentError(res.error)) {
+        supportsBusinessSegmentColumn = false;
+        includeSeg = false;
+        retried = true;
+      }
+      if (includeAvatar && isMissingAvatarUrlError(res.error)) {
+        supportsAvatarUrlColumn = false;
+        includeAvatar = false;
+        retried = true;
+      }
+      if (!retried) return res;
     }
-    return res;
+
+    return supabase
+      .from('profiles')
+      .select(baseStoreProfileCols)
+      .eq('status', 'aprovado')
+      .eq('role', 'lojista')
+      .order('created_at', { ascending: false });
   };
 
   const [productsRes, profilesRes, platformPixKey] = await Promise.all([
@@ -3514,6 +3688,7 @@ export async function fetchPublicLandingCatalogInSupabase(): Promise<PublicLandi
       merchantId: profile.id,
       storeName:
         sf?.storeName || profile.businessName || profile.name || 'Loja Local',
+      storeLogoUrl: profile.avatarUrl || undefined,
       businessSegment: profile.businessSegment || undefined,
       storeDescription: sf?.storeDescription,
       storeAddress: resolvedAddress,

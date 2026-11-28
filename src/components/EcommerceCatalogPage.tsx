@@ -8,7 +8,6 @@ import {
   LogIn,
   MapPin,
   Minus,
-  Package,
   Plus,
   Route,
   Search,
@@ -46,7 +45,6 @@ import { getTomorrowDateInputValue } from '../utils/schedule';
 import {
   formatShortVehicleLabel,
   formatStorefrontItemsSummaryText,
-  isSafeImageUrl,
   resolveRecommendedVehicleForCart,
 } from '../utils/storefront';
 import {
@@ -57,7 +55,9 @@ import {
 } from '../utils/vehicleCompatibility';
 import { AddressAutocompleteFields } from './AddressAutocompleteFields';
 import { RegProfileChoice } from './AuthScreen';
+import { CourierAvatar } from './CourierAvatar';
 import { PixQrCodeSettlement } from './PixQrCodeSettlement';
+import { ProductImageGallery } from './ProductImageGallery';
 import { RatingBadge } from './RatingWidgets';
 
 export interface EcommerceCatalogSelection {
@@ -90,9 +90,6 @@ export function EcommerceCatalogPage({
   const [platformPixKey, setPlatformPixKey] = useState<string | null>(null);
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(true);
   const [catalogLoadError, setCatalogLoadError] = useState<string | null>(null);
-  const [failedProductImgIds, setFailedProductImgIds] = useState<
-    Record<string, boolean>
-  >({});
 
   // Search & Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -997,14 +994,10 @@ export function EcommerceCatalogPage({
                 <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
                   {filteredCatalogItems.map(
                     ({ store, product, resolvedSegment }) => {
-                      const imgBroken = Boolean(
-                        failedProductImgIds[product.id]
-                      );
                       const inCart =
                         cartMerchantId === store.merchantId
                           ? cart[product.id]
                           : undefined;
-                      const safeImg = isSafeImageUrl(product.imageUrl);
 
                       return (
                         <article
@@ -1012,32 +1005,11 @@ export function EcommerceCatalogPage({
                           className="flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white overflow-hidden transition-transform duration-150 hover:-translate-y-0.5"
                         >
                           <div>
-                            <div className="aspect-[4/3] w-full bg-zinc-100 overflow-hidden">
-                              {safeImg && !imgBroken ? (
-                                <img
-                                  src={product.imageUrl}
-                                  alt={product.name}
-                                  referrerPolicy="no-referrer"
-                                  onError={() =>
-                                    setFailedProductImgIds((prev) => ({
-                                      ...prev,
-                                      [product.id]: true,
-                                    }))
-                                  }
-                                  className="h-full w-full object-cover"
-                                />
-                              ) : (
-                                <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-zinc-100 text-zinc-400 px-3 text-center">
-                                  <Package
-                                    className="h-7 w-7"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="text-xs font-medium line-clamp-2">
-                                    {product.name}
-                                  </span>
-                                </div>
-                              )}
-                            </div>
+                            <ProductImageGallery
+                              productName={product.name}
+                              imageUrl={product.imageUrl}
+                              images={product.images}
+                            />
 
                             <div className="p-4 space-y-2">
                               <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-600">
@@ -1049,12 +1021,14 @@ export function EcommerceCatalogPage({
                                       product.id
                                     )
                                   }
-                                  className="inline-flex items-center gap-1 font-semibold text-emerald-800 hover:underline truncate text-left"
+                                  className="inline-flex items-center gap-1.5 font-semibold text-emerald-800 hover:underline truncate text-left"
                                   title={`Abrir vitrine completa de ${store.storeName}`}
                                 >
-                                  <Store
-                                    className="h-3.5 w-3.5 text-emerald-600 shrink-0"
-                                    aria-hidden="true"
+                                  <CourierAvatar
+                                    name={store.storeName}
+                                    avatarUrl={store.storeLogoUrl}
+                                    variant="store"
+                                    size="xs"
                                   />
                                   <span className="truncate">
                                     {store.storeName}
@@ -1179,17 +1153,24 @@ export function EcommerceCatalogPage({
                   return (
                     <div className="space-y-4">
                       <div className="flex items-start justify-between gap-2 border-b border-zinc-100 pb-3">
-                        <div>
-                          <p className="text-xs font-semibold text-emerald-700">
-                            Pedido criado com entrega integrada
-                          </p>
-                          <h2 className="font-display text-lg font-bold text-zinc-950">
-                            {createdOrder.merchantName}
-                          </h2>
-                          <p className="text-xs text-zinc-600">
-                            Entrega para {createdOrder.stops[0]?.address} (
-                            {createdOrder.stops[0]?.neighborhood})
-                          </p>
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <CourierAvatar
+                            name={createdOrder.merchantName}
+                            avatarUrl={createdOrderStore?.storeLogoUrl}
+                            variant="store"
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-emerald-700">
+                              Pedido criado com entrega integrada
+                            </p>
+                            <h2 className="font-display text-lg font-bold text-zinc-950 truncate">
+                              {createdOrder.merchantName}
+                            </h2>
+                            <p className="text-xs text-zinc-600">
+                              Entrega para {createdOrder.stops[0]?.address} (
+                              {createdOrder.stops[0]?.neighborhood})
+                            </p>
                           {isScheduledOrder && (
                             <p className="mt-1 inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
                               <CalendarClock
@@ -1201,6 +1182,7 @@ export function EcommerceCatalogPage({
                               </span>
                             </p>
                           )}
+                          </div>
                         </div>
                         <span className="rounded-lg bg-zinc-950 px-2.5 py-1 font-mono text-xs font-black text-white shrink-0">
                           {createdOrder.code}
@@ -1352,9 +1334,17 @@ export function EcommerceCatalogPage({
                     <>
                       {activeCartStore && (
                         <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs">
-                          <span className="font-semibold text-emerald-950 truncate">
-                            Loja: {activeCartStore.storeName} (
-                            {activeCartStore.neighborhood})
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-950 truncate">
+                            <CourierAvatar
+                              name={activeCartStore.storeName}
+                              avatarUrl={activeCartStore.storeLogoUrl}
+                              variant="store"
+                              size="xs"
+                            />
+                            <span className="truncate">
+                              Loja: {activeCartStore.storeName} (
+                              {activeCartStore.neighborhood})
+                            </span>
                           </span>
                           <button
                             type="button"

@@ -14,8 +14,10 @@ import {
   QrCode,
   Store,
   Trash2,
+  X,
 } from 'lucide-react';
 import { resolvePortoAlegreCoordinates } from '../constants/portoAlegre';
+import { uploadImageToSupabaseStorage } from '../lib/supabaseStorage';
 import {
   MerchantStorefrontConfig,
   Profile,
@@ -28,7 +30,6 @@ import {
   StructuredAddressValue,
 } from '../utils/addressLookup';
 import { BUSINESS_SEGMENT_PRESETS } from '../utils/businessSegments';
-import { compressImageToJpeg } from '../utils/imageCompression';
 import { formatBRL } from '../utils/pricing';
 import { buildWhatsAppUrl } from '../utils/quickNotice';
 import {
@@ -37,9 +38,13 @@ import {
   formatShortVehicleLabel,
   isPendingPjMerchant,
   isSafeImageUrl,
+  MAX_PRODUCT_IMAGES,
+  normalizeProductImages,
   STOREFRONT_VEHICLE_OPTIONS,
 } from '../utils/storefront';
 import { AddressAutocompleteFields } from './AddressAutocompleteFields';
+import { CourierAvatar } from './CourierAvatar';
+import { ProductImageGallery } from './ProductImageGallery';
 
 interface MerchantVitrineTabProps {
   merchant: Profile;
@@ -128,7 +133,8 @@ export function MerchantVitrineTab({
   );
   const [productDesc, setProductDesc] = useState('');
   const [productPriceStr, setProductPriceStr] = useState('');
-  const [productImageUrl, setProductImageUrl] = useState('');
+  const [productImages, setProductImages] = useState<string[]>([]);
+  const [productUrlDraft, setProductUrlDraft] = useState('');
   const [productVehicle, setProductVehicle] = useState<VehicleType>('Moto');
   const [productActive, setProductActive] = useState<boolean>(true);
   const [isCompressingImg, setIsCompressingImg] = useState(false);
@@ -264,29 +270,86 @@ export function MerchantVitrineTab({
     setProductCategory(merchant.businessSegment || '');
     setProductDesc('');
     setProductPriceStr('');
-    setProductImageUrl('');
+    setProductImages([]);
+    setProductUrlDraft('');
     setProductVehicle('Moto');
     setProductActive(true);
   };
 
-  const handleProductPhotoUpload = async (file: File | undefined) => {
-    if (!file) return;
+  const handleProductPhotosUpload = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const remainingSlots = MAX_PRODUCT_IMAGES - productImages.length;
+    if (remainingSlots <= 0) {
+      setFeedbackMsg({
+        type: 'err',
+        text: `Limite máximo de ${MAX_PRODUCT_IMAGES} fotos por produto atingido.`,
+      });
+      return;
+    }
+
+    const filesToUpload = Array.from(fileList).slice(0, remainingSlots);
     setIsCompressingImg(true);
     setFeedbackMsg(null);
     try {
-      const dataUrl = await compressImageToJpeg(file, 480, 0.65);
-      setProductImageUrl(dataUrl);
+      const uploadedUrls: string[] = [];
+      for (const file of filesToUpload) {
+        const publicUrl = await uploadImageToSupabaseStorage({
+          file,
+          folder: 'products',
+          ownerId: merchant.id,
+          maxWidth: 900,
+          quality: 0.82,
+        });
+        uploadedUrls.push(publicUrl);
+      }
+      setProductImages((prev) =>
+        normalizeProductImages([...prev, ...uploadedUrls])
+      );
     } catch (err) {
       setFeedbackMsg({
         type: 'err',
         text:
           err instanceof Error
             ? err.message
-            : 'Não foi possível processar a foto do produto.',
+            : 'Não foi possível enviar a(s) foto(s) do produto.',
       });
     } finally {
       setIsCompressingImg(false);
     }
+  };
+
+  const handleAddProductImageUrl = () => {
+    const trimmed = productUrlDraft.trim();
+    if (!trimmed) return;
+    if (productImages.length >= MAX_PRODUCT_IMAGES) {
+      setFeedbackMsg({
+        type: 'err',
+        text: `Limite máximo de ${MAX_PRODUCT_IMAGES} fotos por produto atingido.`,
+      });
+      return;
+    }
+    if (!isSafeImageUrl(trimmed)) {
+      setFeedbackMsg({
+        type: 'err',
+        text: 'Informe uma URL de imagem válida iniciando com https://.',
+      });
+      return;
+    }
+    setFeedbackMsg(null);
+    setProductImages((prev) => normalizeProductImages([...prev, trimmed]));
+    setProductUrlDraft('');
+  };
+
+  const handleSetCoverImage = (index: number) => {
+    setProductImages((prev) => {
+      if (index <= 0 || index >= prev.length) return prev;
+      const chosen = prev[index];
+      return [chosen, ...prev.filter((_, i) => i !== index)];
+    });
+  };
+
+  const handleRemoveProductImage = (index: number) => {
+    setProductImages((prev) => prev.filter((_, i) => i !== index));
   };
 
   const handleProductSubmit = async (e: React.FormEvent) => {
@@ -319,6 +382,7 @@ export function MerchantVitrineTab({
 
     const resolvedCategory =
       productCategory.trim() || merchant.businessSegment?.trim() || undefined;
+    const cleanImages = normalizeProductImages(productImages);
 
     const targetProduct: StoreProduct = existingTarget
       ? {
@@ -327,7 +391,8 @@ export function MerchantVitrineTab({
           name: trimmedName,
           description: productDesc.trim(),
           price: parsedPrice,
-          imageUrl: productImageUrl.trim() || undefined,
+          imageUrl: cleanImages[0] || undefined,
+          images: cleanImages.length > 0 ? cleanImages : undefined,
           category: resolvedCategory,
           recommendedVehicle: productVehicle,
           active: productActive,
@@ -339,7 +404,8 @@ export function MerchantVitrineTab({
           name: trimmedName,
           description: productDesc.trim(),
           price: parsedPrice,
-          imageUrl: productImageUrl.trim() || undefined,
+          imageUrl: cleanImages[0] || undefined,
+          images: cleanImages.length > 0 ? cleanImages : undefined,
           category: resolvedCategory,
           recommendedVehicle: productVehicle,
           active: productActive,
@@ -458,7 +524,8 @@ export function MerchantVitrineTab({
     setProductCategory(product.category || merchant.businessSegment || '');
     setProductDesc(product.description);
     setProductPriceStr(product.price.toFixed(2).replace('.', ','));
-    setProductImageUrl(product.imageUrl || '');
+    setProductImages(normalizeProductImages(product.images, product.imageUrl));
+    setProductUrlDraft('');
     setProductVehicle(product.recommendedVehicle);
     setProductActive(product.active);
     setIsProductFormOpen(true);
@@ -523,9 +590,12 @@ export function MerchantVitrineTab({
       {/* Barra de Ações em Destaque logo no Topo da Tela */}
       <section className="rounded-2xl border-2 border-emerald-200 bg-white p-4 sm:p-5 shadow-xs flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex items-start gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-600 text-white shrink-0">
-            <Store className="h-5 w-5" aria-hidden="true" />
-          </div>
+          <CourierAvatar
+            variant="store"
+            name={storeName.trim() || merchant.businessName || merchant.name}
+            avatarUrl={merchant.avatarUrl}
+            size="md"
+          />
           <div className="space-y-0.5">
             <h2 className="font-display text-lg font-bold text-zinc-950">
               Catálogo da Loja
@@ -781,78 +851,167 @@ export function MerchantVitrineTab({
               </div>
             </div>
 
-            {/* Foto / Imagem do Produto */}
+            {/* Galeria de Fotos do Produto (até 4 fotos) */}
             <div className="lg:col-span-4 rounded-xl border border-zinc-200 bg-zinc-50 p-4 space-y-3">
-              <span className="block text-xs font-semibold text-zinc-800">
-                Foto ou Imagem do Produto
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="block text-xs font-semibold text-zinc-800">
+                  Fotos do Produto ({productImages.length}/{MAX_PRODUCT_IMAGES})
+                </span>
+                <span className="text-[10px] text-zinc-500">
+                  1ª foto = capa
+                </span>
+              </div>
 
-              <div className="aspect-[4/3] w-full overflow-hidden rounded-lg border border-zinc-200 bg-white flex items-center justify-center">
-                {isSafeImageUrl(productImageUrl) ? (
-                  <img
-                    src={productImageUrl}
-                    alt={productName || 'Prévia do produto'}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
-                  />
+              <div className="aspect-[4/3] w-full overflow-hidden rounded-lg border border-zinc-200 bg-white flex items-center justify-center relative">
+                {productImages[0] && isSafeImageUrl(productImages[0]) ? (
+                  <>
+                    <img
+                      src={productImages[0]}
+                      alt={productName || 'Capa do produto'}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                    />
+                    <span className="absolute left-2 top-2 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white shadow-2xs">
+                      Capa Principal
+                    </span>
+                  </>
                 ) : (
                   <div className="flex flex-col items-center gap-1.5 text-zinc-400 p-4 text-center">
                     <ImageIcon className="h-8 w-8" aria-hidden="true" />
                     <span className="text-[11px]">
-                      Envie uma foto ou informe uma URL abaixo
+                      Envie até {MAX_PRODUCT_IMAGES} fotos ou adicione URLs
                     </span>
                   </div>
                 )}
               </div>
 
+              {productImages.length > 0 && (
+                <div className="grid grid-cols-4 gap-2">
+                  {productImages.map((imgUrl, idx) => (
+                    <div
+                      key={`${imgUrl}-${idx}`}
+                      className={`group relative aspect-square overflow-hidden rounded-lg border-2 bg-white ${
+                        idx === 0
+                          ? 'border-emerald-600'
+                          : 'border-zinc-200'
+                      }`}
+                    >
+                      <img
+                        src={imgUrl}
+                        alt={`Foto ${idx + 1} do produto`}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Remover foto ${idx + 1}`}
+                        onClick={() => handleRemoveProductImage(idx)}
+                        className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-zinc-950/75 text-white hover:bg-red-600"
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                      {idx === 0 ? (
+                        <span className="absolute bottom-0 inset-x-0 bg-emerald-600/90 py-0.5 text-center text-[9px] font-bold text-white">
+                          Capa
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleSetCoverImage(idx)}
+                          className="absolute bottom-0 inset-x-0 bg-zinc-950/75 py-0.5 text-center text-[9px] font-semibold text-white hover:bg-emerald-600"
+                        >
+                          Usar capa
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center gap-2">
-                <label className="min-h-[38px] flex-1 inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 whitespace-nowrap">
-                  <Camera className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                <label
+                  className={`min-h-[38px] flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                    isCompressingImg ||
+                    productImages.length >= MAX_PRODUCT_IMAGES
+                      ? 'cursor-not-allowed border-zinc-200 bg-zinc-100 text-zinc-400'
+                      : 'cursor-pointer border-zinc-300 bg-white text-zinc-800 hover:bg-zinc-100'
+                  }`}
+                >
+                  <Camera
+                    className="h-3.5 w-3.5 text-emerald-600"
+                    aria-hidden="true"
+                  />
                   <span>
                     {isCompressingImg
-                      ? 'Processando...'
-                      : productImageUrl
-                      ? 'Trocar Foto'
-                      : 'Enviar Foto'}
+                      ? 'Enviando...'
+                      : productImages.length >= MAX_PRODUCT_IMAGES
+                      ? 'Limite de 4 fotos'
+                      : productImages.length > 0
+                      ? 'Adicionar Fotos'
+                      : 'Enviar Fotos (até 4)'}
                   </span>
                   <input
                     type="file"
                     accept="image/*"
+                    multiple
+                    disabled={
+                      isCompressingImg ||
+                      productImages.length >= MAX_PRODUCT_IMAGES
+                    }
                     className="sr-only"
                     onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      void handleProductPhotoUpload(file);
+                      void handleProductPhotosUpload(e.target.files);
                       e.target.value = '';
                     }}
                   />
                 </label>
 
-                {productImageUrl && (
+                {productImages.length > 0 && (
                   <button
                     type="button"
-                    onClick={() => setProductImageUrl('')}
+                    onClick={() => setProductImages([])}
                     className="min-h-[38px] rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50"
                   >
-                    Remover
+                    Limpar
                   </button>
                 )}
               </div>
 
-              <div>
+              <div className="space-y-1">
                 <label
                   htmlFor="prod-img-url"
-                  className="block text-[11px] font-medium text-zinc-600 mb-1"
+                  className="block text-[11px] font-medium text-zinc-600"
                 >
-                  Ou cole a URL da imagem (opcional)
+                  Ou adicione URL externa (opcional)
                 </label>
-                <input
-                  id="prod-img-url"
-                  type="url"
-                  value={productImageUrl.startsWith('data:') ? '' : productImageUrl}
-                  onChange={(e) => setProductImageUrl(e.target.value)}
-                  placeholder="https://..."
-                  className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 focus:border-emerald-600 focus:outline-none"
-                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id="prod-img-url"
+                    type="url"
+                    value={productUrlDraft}
+                    disabled={productImages.length >= MAX_PRODUCT_IMAGES}
+                    onChange={(e) => setProductUrlDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddProductImageUrl();
+                      }
+                    }}
+                    placeholder="https://..."
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-zinc-900 focus:border-emerald-600 focus:outline-none disabled:bg-zinc-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddProductImageUrl}
+                    disabled={
+                      !productUrlDraft.trim() ||
+                      productImages.length >= MAX_PRODUCT_IMAGES
+                    }
+                    className="min-h-[32px] rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-100 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    Adicionar
+                  </button>
+                </div>
               </div>
             </div>
           </form>
@@ -893,23 +1052,11 @@ export function MerchantVitrineTab({
                 }`}
               >
                 <div>
-                  <div className="aspect-[4/3] w-full bg-zinc-100 overflow-hidden">
-                    {isSafeImageUrl(product.imageUrl) ? (
-                      <img
-                        src={product.imageUrl}
-                        alt={product.name}
-                        referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-zinc-100 text-zinc-400">
-                        <Store className="h-7 w-7" aria-hidden="true" />
-                        <span className="text-[11px] font-medium">
-                          {product.name}
-                        </span>
-                      </div>
-                    )}
-                  </div>
+                  <ProductImageGallery
+                    productName={product.name}
+                    imageUrl={product.imageUrl}
+                    images={product.images}
+                  />
 
                   <div className="p-4 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">

@@ -49,7 +49,7 @@ import {
   isValidBrazilianPlate,
 } from '../utils/courierIdentity';
 import { getFipeGroupForVehicleType } from '../utils/fipeApi';
-import { compressImageToJpeg } from '../utils/imageCompression';
+import { uploadImageToSupabaseStorage } from '../lib/supabaseStorage';
 import {
   formatCnpjMask,
   formatCpfMask,
@@ -636,7 +636,7 @@ export function AdminPanel({
             ? editBikeRadiusKm
             : null,
         hasEar: isDriverRole ? editHasEar : false,
-        avatarUrl: isDriverRole ? editAvatarUrl.trim() || null : null,
+        avatarUrl: editAvatarUrl.trim() || null,
         vehicleModel: isDriverRole ? editVehicleModel.trim() || null : null,
         vehicleColor: isDriverRole ? editVehicleColor.trim() || null : null,
         plate:
@@ -1470,13 +1470,12 @@ export function AdminPanel({
               >
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center gap-2.5">
-                    {isDriver && (
-                      <CourierAvatar
-                        name={profile.name}
-                        avatarUrl={profile.avatarUrl}
-                        size="md"
-                      />
-                    )}
+                    <CourierAvatar
+                      name={profile.businessName || profile.name}
+                      avatarUrl={profile.avatarUrl}
+                      variant={isPj ? 'store' : 'person'}
+                      size="md"
+                    />
                     <h3 className="font-display text-base font-semibold text-zinc-900">
                       {profile.businessName || profile.name}
                     </h3>
@@ -2252,66 +2251,88 @@ export function AdminPanel({
                 </div>
               </div>
 
+              {/* Logomarca da Loja (PJ) ou Foto de Perfil (PF / Entregador / Admin) */}
+              <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-2.5">
+                <p className="text-xs font-semibold text-zinc-800">
+                  {editPersonType === 'PJ'
+                    ? 'Logomarca da Loja (PJ)'
+                    : 'Foto de Perfil'}
+                </p>
+                <div className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-200 bg-white p-3">
+                  <CourierAvatar
+                    name={editName || editingProfile.name}
+                    avatarUrl={editAvatarUrl || undefined}
+                    variant={editPersonType === 'PJ' ? 'store' : 'person'}
+                    size="md"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-50">
+                      <Camera
+                        className="h-3.5 w-3.5 text-emerald-600"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {isCompressingEditAvatar
+                          ? 'Enviando...'
+                          : editAvatarUrl
+                          ? editPersonType === 'PJ'
+                            ? 'Trocar Logomarca'
+                            : 'Trocar Foto'
+                          : editPersonType === 'PJ'
+                          ? 'Enviar Logomarca'
+                          : 'Enviar Foto'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="sr-only"
+                        disabled={isCompressingEditAvatar}
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          setIsCompressingEditAvatar(true);
+                          setEditError(null);
+                          try {
+                            const publicUrl = await uploadImageToSupabaseStorage({
+                              file,
+                              folder: 'profiles',
+                              ownerId: editingProfile.id,
+                              maxWidth: editPersonType === 'PJ' ? 480 : 320,
+                              quality: 0.8,
+                            });
+                            setEditAvatarUrl(publicUrl);
+                          } catch (err) {
+                            setEditError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Erro ao enviar imagem.'
+                            );
+                          } finally {
+                            setIsCompressingEditAvatar(false);
+                          }
+                        }}
+                      />
+                    </label>
+                    {editAvatarUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setEditAvatarUrl('')}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Remover</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               {(editRole === 'entregador' || editRole === 'motorista') && (
                 <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3">
                   <p className="text-xs font-semibold text-zinc-800">
-                    Foto de Segurança, Veículo, Placa e Propulsão
+                    Veículo, Placa e Propulsão
                   </p>
-
-                  <div className="flex flex-wrap items-center gap-3 rounded-lg border border-zinc-200 bg-white p-3">
-                    <CourierAvatar
-                      name={editName || editingProfile.name}
-                      avatarUrl={editAvatarUrl || undefined}
-                      size="md"
-                    />
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-50">
-                        <Camera
-                          className="h-3.5 w-3.5 text-emerald-600"
-                          aria-hidden="true"
-                        />
-                        <span>
-                          {isCompressingEditAvatar
-                            ? 'Processando...'
-                            : editAvatarUrl
-                            ? 'Trocar Foto'
-                            : 'Enviar Foto'}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          className="sr-only"
-                          disabled={isCompressingEditAvatar}
-                          onChange={async (e) => {
-                            const file = e.target.files?.[0];
-                            e.target.value = '';
-                            if (!file) return;
-                            setIsCompressingEditAvatar(true);
-                            try {
-                              const dataUrl = await compressImageToJpeg(
-                                file,
-                                280,
-                                0.72
-                              );
-                              setEditAvatarUrl(dataUrl);
-                            } finally {
-                              setIsCompressingEditAvatar(false);
-                            }
-                          }}
-                        />
-                      </label>
-                      {editAvatarUrl && (
-                        <button
-                          type="button"
-                          onClick={() => setEditAvatarUrl('')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Remover</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
@@ -2463,14 +2484,16 @@ export function AdminPanel({
           >
             <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-4 bg-zinc-50/70">
               <div className="flex items-center gap-3">
-                {(viewingProfile.role === 'entregador' ||
-                  viewingProfile.role === 'motorista') && (
-                  <CourierAvatar
-                    name={viewingProfile.name}
-                    avatarUrl={viewingProfile.avatarUrl}
-                    size="md"
-                  />
-                )}
+                <CourierAvatar
+                  name={viewingProfile.businessName || viewingProfile.name}
+                  avatarUrl={viewingProfile.avatarUrl}
+                  variant={
+                    getProfileCategory(viewingProfile) === 'pj'
+                      ? 'store'
+                      : 'person'
+                  }
+                  size="md"
+                />
                 <div className="space-y-0.5">
                   <h2
                     id="admin-view-user-title"

@@ -52,6 +52,7 @@ import {
 import { getFipeGroupForVehicleType } from '../utils/fipeApi';
 import { formatCpfOrCnpj } from '../utils/documentValidation';
 import { compressImageToJpeg } from '../utils/imageCompression';
+import { uploadImageToSupabaseStorage } from '../lib/supabaseStorage';
 import {
   formatPaymentMethodLabel,
   getPixKeyPlaceholder,
@@ -2564,10 +2565,16 @@ export function CourierBoard({
                         setIdentityError(null);
                         setIsCompressingAvatar(true);
                         try {
-                          const dataUrl = await compressImageToJpeg(file, 280, 0.72);
-                          setAvatarDraft(dataUrl);
+                          const publicUrl = await uploadImageToSupabaseStorage({
+                            file,
+                            folder: 'profiles',
+                            ownerId: activeCourier.id,
+                            maxWidth: 320,
+                            quality: 0.8,
+                          });
+                          setAvatarDraft(publicUrl);
                         } catch {
-                          setIdentityError('Não foi possível processar esta foto.');
+                          setIdentityError('Não foi possível enviar esta foto.');
                         } finally {
                           setIsCompressingAvatar(false);
                         }
