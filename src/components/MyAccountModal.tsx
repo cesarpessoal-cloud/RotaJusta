@@ -49,6 +49,12 @@ import {
   getPropulsionOptionsForVehicle,
   VEHICLE_CATEGORIES,
 } from '../utils/vehicleCompatibility';
+import {
+  OTHER_BUSINESS_SEGMENT_OPTION,
+  parseBusinessSegmentToForm,
+  resolveFinalBusinessSegment,
+} from '../utils/businessSegments';
+import { BusinessSegmentField } from './BusinessSegmentField';
 import { CourierAvatar } from './CourierAvatar';
 import { FipeVehicleFields } from './FipeVehicleFields';
 
@@ -66,6 +72,12 @@ export function MyAccountModal({
   // Basic Info State (Name + Email)
   const [nameInput, setNameInput] = useState(currentUser.name);
   const [emailInput, setEmailInput] = useState(currentUser.email || '');
+  const [segmentOption, setSegmentOption] = useState<string>(
+    () => parseBusinessSegmentToForm(currentUser.businessSegment).selectedOption
+  );
+  const [segmentCustom, setSegmentCustom] = useState<string>(
+    () => parseBusinessSegmentToForm(currentUser.businessSegment).customText
+  );
   const [acceptsMarketingInput, setAcceptsMarketingInput] = useState(
     Boolean(currentUser.acceptsMarketing)
   );
@@ -190,18 +202,35 @@ export function MyAccountModal({
       return;
     }
 
+    if (
+      currentUser.role === 'lojista' &&
+      segmentOption === OTHER_BUSINESS_SEGMENT_OPTION &&
+      !segmentCustom.trim()
+    ) {
+      setBasicMsg({
+        type: 'err',
+        text: 'Informe o segmento do seu negócio no campo obrigatório ao escolher "Outro (especificar)".',
+      });
+      return;
+    }
+
     setIsSavingBasic(true);
     try {
+      const resolvedSegment =
+        currentUser.role === 'lojista'
+          ? resolveFinalBusinessSegment(segmentOption, segmentCustom)
+          : undefined;
       const updated = await updateBasicAccountInfoInSupabase({
         profileId: currentUser.id,
         name: nameInput,
         email: emailInput.trim() ? normalizeEmail(emailInput) : '',
         acceptsMarketing: acceptsMarketingInput,
+        businessSegment: resolvedSegment,
       });
       onProfileUpdated(updated, 'Dados de perfil e e-mail salvos no Supabase.');
       setBasicMsg({
         type: 'ok',
-        text: 'Nome, e-mail e preferência de comunicação atualizados com sucesso.',
+        text: 'Nome, e-mail e dados da conta atualizados com sucesso.',
       });
     } catch (err) {
       setBasicMsg({
@@ -714,6 +743,17 @@ export function MyAccountModal({
                 </div>
               </div>
             </div>
+
+            {currentUser.role === 'lojista' && (
+              <BusinessSegmentField
+                idPrefix="acc"
+                selectedOption={segmentOption}
+                customText={segmentCustom}
+                onChangeSelectedOption={setSegmentOption}
+                onChangeCustomText={setSegmentCustom}
+                required={currentUser.personType === 'PJ'}
+              />
+            )}
 
             <label className="flex items-start gap-2.5 rounded-lg border border-zinc-200 bg-zinc-50/70 px-3.5 py-2.5 cursor-pointer text-xs text-zinc-700 leading-relaxed">
               <input

@@ -2,7 +2,12 @@ export type TabId = 'lojista' | 'entregador' | 'cadastro' | 'admin';
 
 export type OrderType = 'rapida' | 'rota' | 'frete';
 
-export type OrderStatus = 'Aguardando' | 'Em Rota' | 'Entregue';
+export type OrderStatus =
+  | 'Aguardando'
+  | 'Em Rota'
+  | 'Coletado / Retirado'
+  | 'Entregue'
+  | 'Cancelado';
 
 export type UserRole = 'lojista' | 'entregador' | 'motorista' | 'admin';
 
@@ -37,6 +42,7 @@ export type PickupScheduleMode = 'imediata' | 'agendada';
 export type CourierQuickNoticeType =
   | 'chegando_coleta'
   | 'chegou_coleta'
+  | 'pedido_coletado'
   | 'chegando_entrega'
   | 'chegou_entrega';
 
@@ -68,6 +74,7 @@ export interface StoreProduct {
   price: number;
   imageUrl?: string;
   recommendedVehicle: VehicleType;
+  category?: string;
   active: boolean;
   createdAt: string;
   updatedAt?: string;
@@ -108,6 +115,7 @@ export interface Profile {
   name: string;
   businessName?: string;
   companyLegalName?: string;
+  businessSegment?: string;
   document: string; // CPF ou CNPJ formatado ou dígitos
   documentNumber?: string; // Somente dígitos numéricos
   phone: string;
@@ -207,6 +215,7 @@ export interface Order {
   courierNoticeHistory?: CourierQuickNotice[];
   createdAt: string;
   acceptedAt?: string;
+  collectedAt?: string;
   completedAt?: string;
 }
 

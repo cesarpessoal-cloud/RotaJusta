@@ -22,7 +22,7 @@ import {
   UserRole,
   VehicleType,
 } from '../types';
-import { formatCpfOrCnpj, onlyDigits } from '../utils/documentValidation';
+import { formatCpfOrCnpj, isValidCnpj, onlyDigits } from '../utils/documentValidation';
 import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
 import { formatPickupCode } from '../utils/pickupCode';
 import { calculatePricing } from '../utils/pricing';
@@ -31,11 +31,13 @@ import {
   isCourierQuickNoticeType,
 } from '../utils/quickNotice';
 import {
+  canAccessMerchantStorefront,
   decodeStorefrontMetaFromCompanyName,
   decodeStorefrontOrderTag,
   encodeStorefrontMetaInCompanyName,
   encodeStorefrontOrderTag,
   formatStorefrontItemsSummaryText,
+  isPessoaJuridicaProfile,
   normalizeStorefrontVehicle,
 } from '../utils/storefront';
 import { normalizePlateForDisplay } from '../utils/courierIdentity';
@@ -75,6 +77,7 @@ interface DbProfileRow {
   rating_avg?: number | null;
   rating_count?: number | null;
   is_online?: boolean | null;
+  business_segment?: string | null;
   created_at?: string | null;
 }
 
@@ -90,6 +93,10 @@ interface DbRatingRow {
 
 interface DbDeliveryRow {
   id: string;
+  profile_id?: string | null;
+  merchant_id?: string | null;
+  seller_id?: string | null;
+  requester_id?: string | null;
   type: OrderType;
   pickup_address: string;
   delivery_region: string;
@@ -116,6 +123,36 @@ interface DbDeliveryRow {
   created_at?: string | null;
 }
 
+const DELIVERY_OWNERSHIP_CANDIDATES = [
+  'profile_id',
+  'merchant_id',
+  'seller_id',
+  'requester_id',
+] as const;
+
+type DeliveryOwnershipColumn = (typeof DELIVERY_OWNERSHIP_CANDIDATES)[number];
+
+let cachedDeliveryOwnershipColsPromise: Promise<DeliveryOwnershipColumn[]> | null =
+  null;
+
+async function getDeliveryOwnershipColumns(): Promise<DeliveryOwnershipColumn[]> {
+  if (!cachedDeliveryOwnershipColsPromise) {
+    cachedDeliveryOwnershipColsPromise = (async () => {
+      const results = await Promise.all(
+        DELIVERY_OWNERSHIP_CANDIDATES.map(async (col) => {
+          const { error } = await supabase
+            .from('deliveries')
+            .select(col)
+            .limit(0);
+          return error ? null : col;
+        })
+      );
+      return results.filter((c): c is DeliveryOwnershipColumn => c !== null);
+    })();
+  }
+  return cachedDeliveryOwnershipColsPromise;
+}
+
 interface DbDeliveryStopRow {
   id: string;
   delivery_id: string;
@@ -139,10 +176,61 @@ interface DbProductRow {
   image_url: string | null;
   recommended_vehicle: string | null;
   is_active: boolean | null;
+  category?: string | null;
 }
 
-const PRODUCT_COLUMNS =
+const BASE_PRODUCT_COLUMNS =
   'id, profile_id, name, description, price, image_url, recommended_vehicle, is_active';
+
+let supportsProductCategoryColumn: boolean | null = null;
+
+function isMissingProductCategoryError(
+  err: { code?: string; message?: string } | null
+): boolean {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return msg.includes('category');
+}
+
+function buildProductColumns(includeCategory: boolean): string {
+  return includeCategory
+    ? `${BASE_PRODUCT_COLUMNS}, category`
+    : BASE_PRODUCT_COLUMNS;
+}
+
+async function runProductQuery<T>(
+  runner: (
+    cols: string,
+    includeCategory: boolean
+  ) => PromiseLike<{
+    data: unknown;
+    error: { code?: string; message: string } | null;
+  }>
+): Promise<{
+  data: T | null;
+  error: { code?: string; message: string } | null;
+}> {
+  const includeCategory = supportsProductCategoryColumn !== false;
+  const cols = buildProductColumns(includeCategory);
+  const res = await runner(cols, includeCategory);
+  if (!res.error) {
+    if (includeCategory) supportsProductCategoryColumn = true;
+    return res as { data: T | null; error: null };
+  }
+  if (includeCategory && isMissingProductCategoryError(res.error)) {
+    supportsProductCategoryColumn = false;
+    const fallbackCols = buildProductColumns(false);
+    const fallback = await runner(fallbackCols, false);
+    return fallback as {
+      data: T | null;
+      error: { code?: string; message: string } | null;
+    };
+  }
+  return res as {
+    data: T | null;
+    error: { code?: string; message: string } | null;
+  };
+}
 
 function normalizeProductFromDbRow(row: DbProductRow): StoreProduct {
   return {
@@ -152,6 +240,7 @@ function normalizeProductFromDbRow(row: DbProductRow): StoreProduct {
     description: row.description || '',
     price: Math.max(0, Number(row.price) || 0),
     imageUrl: row.image_url?.trim() || undefined,
+    category: row.category?.trim() || undefined,
     recommendedVehicle: normalizeStorefrontVehicle(row.recommended_vehicle),
     active: row.is_active !== false,
     createdAt: new Date().toISOString(),
@@ -172,7 +261,15 @@ export function mapApprovalToDbStatus(status: ApprovalStatus): DbApprovalStatus 
 }
 
 export function mapDbStatusToOrderStatus(status?: string | null): OrderStatus {
-  const normalized = (status || '').toLowerCase();
+  const normalized = (status || '').toLowerCase().trim();
+  if (
+    normalized === 'coletado' ||
+    normalized === 'retirado' ||
+    normalized === 'coletado_retirado' ||
+    normalized === 'coletado / retirado'
+  ) {
+    return 'Coletado / Retirado';
+  }
   if (normalized === 'em_rota' || normalized === 'em rota') return 'Em Rota';
   if (
     normalized === 'entregue' ||
@@ -180,6 +277,13 @@ export function mapDbStatusToOrderStatus(status?: string | null): OrderStatus {
     normalized === 'concluído'
   ) {
     return 'Entregue';
+  }
+  if (
+    normalized === 'cancelado' ||
+    normalized === 'cancelada' ||
+    normalized === 'cancelled'
+  ) {
+    return 'Cancelado';
   }
   return 'Aguardando';
 }
@@ -309,6 +413,7 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
     pixKey: row.pix_key || undefined,
     neighborhood: storefront?.storeNeighborhood || 'Porto Alegre',
     address: storefront?.storeAddress || undefined,
+    businessSegment: row.business_segment?.trim() || undefined,
     twoFactorEnabled: Boolean(row.two_factor_enabled),
     avatarUrl: resolvedAvatar,
     vehicleType,
@@ -428,7 +533,7 @@ function normalizeOrderFromRows(
     extractedVehicle
   );
 
-  const orderStatus = mapDbStatusToOrderStatus(row.status);
+  const baseOrderStatus = mapDbStatusToOrderStatus(row.status);
   const assignedDriver = row.driver_id
     ? profileById.get(row.driver_id)
     : undefined;
@@ -442,7 +547,7 @@ function normalizeOrderFromRows(
       : computedPricing.basePayout;
 
   const evBonusApplied =
-    orderStatus !== 'Aguardando'
+    baseOrderStatus !== 'Aguardando'
       ? Math.max(
           0,
           Number((computedPricing.standardPlatformFee - appliedFee).toFixed(2))
@@ -451,7 +556,13 @@ function normalizeOrderFromRows(
 
   const hasPlatformTag = rawSource.includes('[PIX:plataforma]');
   const uidMatch = rawSource.match(/\[UID:([a-zA-Z0-9-]+)\]/);
-  const extractedMerchantId = uidMatch?.[1] || '';
+  const rowOwnerId =
+    row.profile_id ||
+    row.merchant_id ||
+    row.seller_id ||
+    row.requester_id ||
+    '';
+  const extractedMerchantId = rowOwnerId || uidMatch?.[1] || '';
 
   const dirMatch = rawSource.match(/\[DIR:(enviar|receber)\]/);
   const extractedFlowDirection: OrderFlowDirection | undefined =
@@ -482,6 +593,8 @@ function normalizeOrderFromRows(
       deadlineAt: agdMatch[3] || undefined,
     };
   }
+
+  const colMatch = rawSource.match(/\[COL:([^\]]+)\]/);
 
   const avisoMatch = rawSource.match(
     /\[AVISO:([^|\]]+)\|([^|\]]*)(?:\|([^\]]*))?\]/
@@ -544,6 +657,15 @@ function normalizeOrderFromRows(
       new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime()
   );
 
+  const collectedEvent = historyEvents.find((e) => e.type === 'pedido_coletado');
+  const extractedCollectedAt =
+    colMatch?.[1] || collectedEvent?.updatedAt || undefined;
+
+  const orderStatus: OrderStatus =
+    baseOrderStatus === 'Em Rota' && extractedCollectedAt
+      ? 'Coletado / Retirado'
+      : baseOrderStatus;
+
   const extractedStorefrontOrder = decodeStorefrontOrderTag(rawSource);
 
   const cleanMerchantName =
@@ -553,28 +675,15 @@ function normalizeOrderFromRows(
       .replace(/\s*\[DIR:(?:enviar|receber)\]/g, '')
       .replace(/\s*\[VEH:(?:bike|moto|carro|utilitario)\]/gi, '')
       .replace(/\s*\[AGD:[^\]]*\]/g, '')
+      .replace(/\s*\[COL:[^\]]*\]/g, '')
       .replace(/\s*\[AVISO:[^\]]*\]/g, '')
       .replace(/\s*\[EVT:[^\]]*\]/g, '')
       .replace(/\s*\[VORD:[^\]]*\]/g, '')
       .trim() || 'Lojista Porto Alegre';
 
-  let merchantProfile = extractedMerchantId
+  const merchantProfile = extractedMerchantId
     ? profileById.get(extractedMerchantId)
     : undefined;
-  if (!merchantProfile) {
-    const cleanLower = cleanMerchantName.toLowerCase();
-    for (const candidate of profileById.values()) {
-      if (candidate.role !== 'lojista' && candidate.role !== 'admin') continue;
-      if (
-        candidate.name.toLowerCase() === cleanLower ||
-        candidate.businessName?.toLowerCase() === cleanLower ||
-        candidate.companyLegalName?.toLowerCase() === cleanLower
-      ) {
-        merchantProfile = candidate;
-        break;
-      }
-    }
-  }
 
   const resolvedPaymentMethod: PixPaymentMethod =
     row.payment_method === 'pix_plataforma' || hasPlatformTag
@@ -596,7 +705,7 @@ function normalizeOrderFromRows(
     requestedVehicle: extractedVehicle,
     flowDirection: extractedFlowDirection,
     pickupSchedule: extractedSchedule,
-    merchantId: merchantProfile?.id || extractedMerchantId || '',
+    merchantId: extractedMerchantId,
     merchantName: cleanMerchantName,
     merchantPhone: merchantProfile?.phone || undefined,
     merchantRatingAvg: merchantProfile?.ratingAvg,
@@ -646,9 +755,12 @@ function normalizeOrderFromRows(
     evBonusApplied,
     netCourierPayout: orderStatus !== 'Aguardando' ? driverPayout : undefined,
     courierQuickNotice:
-      orderStatus === 'Em Rota' ? extractedQuickNotice : undefined,
+      orderStatus === 'Em Rota' || orderStatus === 'Coletado / Retirado'
+        ? extractedQuickNotice
+        : undefined,
     courierNoticeHistory:
       historyEvents.length > 0 ? historyEvents : undefined,
+    collectedAt: extractedCollectedAt,
     createdAt: row.created_at || new Date().toISOString(),
   };
 }
@@ -686,6 +798,7 @@ const COURIER_IDENTITY_COLUMNS =
 
 let supportsAcceptsMarketingColumn: boolean | null = null;
 let supportsCourierIdentityColumns: boolean | null = null;
+let supportsBusinessSegmentColumn: boolean | null = null;
 
 function isMissingAcceptsMarketingError(
   err: { code?: string; message?: string } | null
@@ -708,13 +821,23 @@ function isMissingCourierIdentityColumnError(
   );
 }
 
+function isMissingBusinessSegmentError(
+  err: { code?: string; message?: string } | null
+): boolean {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return msg.includes('business_segment');
+}
+
 function buildProfileColumns(
   includeMarketing: boolean,
-  includeIdentity: boolean
+  includeIdentity: boolean,
+  includeBusinessSegment: boolean
 ): string {
   const parts = [BASE_SAFE_PROFILE_COLUMNS];
   if (includeMarketing) parts.push('accepts_marketing');
   if (includeIdentity) parts.push(COURIER_IDENTITY_COLUMNS);
+  if (includeBusinessSegment) parts.push('business_segment');
   return parts.join(', ');
 }
 
@@ -722,7 +845,8 @@ async function runProfileQuery<T>(
   runner: (
     cols: string,
     includeMarketing: boolean,
-    includeIdentity: boolean
+    includeIdentity: boolean,
+    includeBusinessSegment: boolean
   ) => PromiseLike<{
     data: unknown;
     error: { code?: string; message: string } | null;
@@ -733,13 +857,24 @@ async function runProfileQuery<T>(
 }> {
   let includeMarketing = supportsAcceptsMarketingColumn !== false;
   let includeIdentity = supportsCourierIdentityColumns !== false;
+  let includeBusinessSegment = supportsBusinessSegmentColumn !== false;
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const cols = buildProfileColumns(includeMarketing, includeIdentity);
-    const res = await runner(cols, includeMarketing, includeIdentity);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const cols = buildProfileColumns(
+      includeMarketing,
+      includeIdentity,
+      includeBusinessSegment
+    );
+    const res = await runner(
+      cols,
+      includeMarketing,
+      includeIdentity,
+      includeBusinessSegment
+    );
     if (!res.error) {
       if (includeMarketing) supportsAcceptsMarketingColumn = true;
       if (includeIdentity) supportsCourierIdentityColumns = true;
+      if (includeBusinessSegment) supportsBusinessSegmentColumn = true;
       return res as { data: T | null; error: null };
     }
 
@@ -754,6 +889,11 @@ async function runProfileQuery<T>(
       includeIdentity = false;
       retried = true;
     }
+    if (includeBusinessSegment && isMissingBusinessSegmentError(res.error)) {
+      supportsBusinessSegmentColumn = false;
+      includeBusinessSegment = false;
+      retried = true;
+    }
 
     if (!retried) {
       return res as {
@@ -763,8 +903,8 @@ async function runProfileQuery<T>(
     }
   }
 
-  const finalCols = buildProfileColumns(false, false);
-  const fallback = await runner(finalCols, false, false);
+  const finalCols = buildProfileColumns(false, false, false);
+  const fallback = await runner(finalCols, false, false, false);
   return fallback as {
     data: T | null;
     error: { code?: string; message: string } | null;
@@ -946,20 +1086,22 @@ async function fetchProductsMapByProfileIds(
     : undefined;
   if (cleanIds && cleanIds.length === 0) return byProfile;
 
-  let query = supabase.from('products').select(PRODUCT_COLUMNS);
-  if (onlyActive) {
-    query = query.eq('is_active', true);
-  }
-  if (cleanIds) {
-    query = query.in('profile_id', cleanIds);
-  }
+  const { data, error } = await runProductQuery<DbProductRow[]>((cols) => {
+    let query = supabase.from('products').select(cols);
+    if (onlyActive) {
+      query = query.eq('is_active', true);
+    }
+    if (cleanIds) {
+      query = query.in('profile_id', cleanIds);
+    }
+    return query;
+  });
 
-  const { data, error } = await query;
   if (error) {
     throw new Error(error.message);
   }
 
-  for (const row of (data || []) as DbProductRow[]) {
+  for (const row of data || []) {
     const product = normalizeProductFromDbRow(row);
     const list = byProfile.get(row.profile_id) || [];
     list.push(product);
@@ -1097,6 +1239,48 @@ export async function fetchAllDeliveries(
   );
 }
 
+export async function fetchDeliveriesForMerchant(
+  merchantProfileId: string,
+  profilesList?: Profile[]
+): Promise<Order[]> {
+  const cleanId = String(merchantProfileId || '').trim();
+  if (!cleanId) return [];
+
+  const safeFilterId = cleanId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const ownershipCols = await getDeliveryOwnershipColumns();
+
+  let query = supabase
+    .from('deliveries')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+  if (ownershipCols.length > 0 && safeFilterId) {
+    const orFilters = [
+      ...ownershipCols.map((col) => `${col}.eq.${safeFilterId}`),
+      `source_channel.ilike.%[UID:${safeFilterId}]%`,
+    ];
+    query = query.or(orFilters.join(','));
+  } else {
+    query = query.ilike('source_channel', `%[UID:${cleanId}]%`);
+  }
+
+  const { data, error } = await query;
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  const deliveryRows = (data || []) as DbDeliveryRow[];
+  const stopsMap = await fetchStopsForDeliveries(deliveryRows.map((d) => d.id));
+  const profileMap = new Map(
+    (profilesList || []).map((p) => [p.id, p] as const)
+  );
+
+  return deliveryRows
+    .map((d) => normalizeOrderFromRows(d, stopsMap.get(d.id) || [], profileMap))
+    .filter((order) => order.merchantId === cleanId);
+}
+
 export async function fetchWaitingDeliveries(
   profilesList?: Profile[]
 ): Promise<Order[]> {
@@ -1176,6 +1360,19 @@ export async function insertProfileInSupabase(
   const resolvedPersonType: PersonType =
     profile.personType || (docDigits.length === 14 ? 'PJ' : 'PF');
 
+  if (profile.role === 'lojista' && resolvedPersonType === 'PJ') {
+    if (!isValidCnpj(docDigits)) {
+      throw new Error(
+        'É obrigatório informar um CNPJ válido para cadastrar uma conta PJ / Lojista.'
+      );
+    }
+    if (!profile.companyLegalName?.trim() || !profile.name?.trim()) {
+      throw new Error(
+        'Razão Social e Nome da Loja são obrigatórios para criar uma conta comercial PJ.'
+      );
+    }
+  }
+
   const cleanEmail = normalizeEmail(profile.email || '');
   if (cleanEmail) {
     await assertEmailIsAvailable(cleanEmail);
@@ -1236,12 +1433,18 @@ export async function insertProfileInSupabase(
   };
 
   const { data, error } = await runProfileQuery<DbProfileRow>(
-    (cols, includeMarketing, includeIdentity) => {
+    (cols, includeMarketing, includeIdentity, includeBusinessSegment) => {
       const insertPayload: Record<string, unknown> = {
         ...basePayload,
       };
       if (includeMarketing) {
         insertPayload.accepts_marketing = Boolean(profile.acceptsMarketing);
+      }
+      if (includeBusinessSegment) {
+        insertPayload.business_segment =
+          profile.role === 'lojista'
+            ? profile.businessSegment?.trim() || null
+            : null;
       }
       if (includeIdentity) {
         insertPayload.avatar_url = cleanAvatarUrl;
@@ -1348,6 +1551,7 @@ export interface AdminProfileUpdateInput {
   personType: PersonType;
   documentNumber?: string;
   companyLegalName?: string;
+  businessSegment?: string | null;
   approvalStatus: ApprovalStatus;
   accessPin?: string;
   pixKey?: string;
@@ -1455,12 +1659,18 @@ export async function adminUpdateProfileInSupabase(
   }
 
   const { data, error } = await runProfileQuery(
-    (cols, includeMarketing, includeIdentity) => {
+    (cols, includeMarketing, includeIdentity, includeBusinessSegment) => {
       const updatePayload: Record<string, unknown> = {
         ...basePayload,
       };
       if (includeMarketing && input.acceptsMarketing !== undefined) {
         updatePayload.accepts_marketing = Boolean(input.acceptsMarketing);
+      }
+      if (includeBusinessSegment) {
+        updatePayload.business_segment =
+          input.role === 'lojista'
+            ? input.businessSegment?.trim() || null
+            : null;
       }
       if (includeIdentity) {
         updatePayload.avatar_url = cleanAvatarUrl;
@@ -1913,28 +2123,35 @@ export async function updateBasicAccountInfoInSupabase(params: {
   name: string;
   email: string;
   acceptsMarketing?: boolean;
+  businessSegment?: string;
 }): Promise<Profile> {
   const cleanEmail = normalizeEmail(params.email || '');
   if (cleanEmail) {
     await assertEmailIsAvailable(cleanEmail, params.profileId);
   }
 
-  const basePayload = {
+  const basePayload: Record<string, unknown> = {
     name: params.name.trim(),
     email: cleanEmail || null,
   };
 
-  const { data, error } = await runProfileQuery((cols, includeMarketing) =>
-    supabase
-      .from('profiles')
-      .update(
-        includeMarketing && params.acceptsMarketing !== undefined
-          ? { ...basePayload, accepts_marketing: Boolean(params.acceptsMarketing) }
-          : basePayload
-      )
-      .eq('id', params.profileId)
-      .select(cols)
-      .single()
+  const { data, error } = await runProfileQuery(
+    (cols, includeMarketing, _includeIdentity, includeBusinessSegment) => {
+      const updatePayload: Record<string, unknown> = { ...basePayload };
+      if (includeMarketing && params.acceptsMarketing !== undefined) {
+        updatePayload.accepts_marketing = Boolean(params.acceptsMarketing);
+      }
+      if (includeBusinessSegment && params.businessSegment !== undefined) {
+        updatePayload.business_segment =
+          params.businessSegment.trim() || null;
+      }
+      return supabase
+        .from('profiles')
+        .update(updatePayload)
+        .eq('id', params.profileId)
+        .select(cols)
+        .single();
+    }
   );
 
   if (error) {
@@ -2073,12 +2290,13 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
 
   const chosenMethod: PixPaymentMethod = order.paymentMethod || 'pix_direto';
   const baseName = order.merchantName || 'Painel do Lojista';
+  const cleanMerchantId = String(order.merchantId || '').trim();
   const hasValidMerchantId =
-    Boolean(order.merchantId) && order.merchantId !== 'lojista-supabase';
+    Boolean(cleanMerchantId) && cleanMerchantId !== 'lojista-supabase';
 
   const sourceTags: string[] = [];
   if (hasValidMerchantId) {
-    sourceTags.push(`[UID:${order.merchantId}]`);
+    sourceTags.push(`[UID:${cleanMerchantId}]`);
   }
   if (order.flowDirection === 'receber') {
     sourceTags.push('[DIR:receber]');
@@ -2105,7 +2323,16 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
   const sourceChannelWithTags =
     sourceTags.length > 0 ? `${baseName} ${sourceTags.join(' ')}` : baseName;
 
+  const ownershipCols = hasValidMerchantId
+    ? await getDeliveryOwnershipColumns()
+    : [];
+  const ownershipFields: Record<string, unknown> = {};
+  for (const col of ownershipCols) {
+    ownershipFields[col] = cleanMerchantId;
+  }
+
   const basePayload: Record<string, unknown> = {
+    ...ownershipFields,
     type: order.type,
     pickup_address: pickupWithNeighborhood,
     delivery_region: order.destinationNeighborhood,
@@ -2212,11 +2439,15 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
     throw new Error(stopsError.message);
   }
 
-  return normalizeOrderFromRows(
+  const normalized = normalizeOrderFromRows(
     insertedDelivery as DbDeliveryRow,
     (insertedStops || []) as DbDeliveryStopRow[],
     new Map()
   );
+  return {
+    ...normalized,
+    merchantId: normalized.merchantId || cleanMerchantId,
+  };
 }
 
 export async function updateDeliveryPaymentStatusInSupabase(
@@ -2504,6 +2735,104 @@ export async function updateDeliveryQuickNoticeInSupabase(params: {
   };
 }
 
+export async function confirmOrderCollectedInSupabase(params: {
+  orderId: string;
+  profilesList?: Profile[];
+}): Promise<Order> {
+  const { orderId, profilesList } = params;
+  const nowIso = new Date().toISOString();
+
+  const { data: currentRow } = await supabase
+    .from('deliveries')
+    .select('source_channel')
+    .eq('id', orderId)
+    .maybeSingle();
+
+  const rawExistingSource = String(
+    (currentRow as { source_channel?: string | null } | null)
+      ?.source_channel || 'Lojista Porto Alegre'
+  );
+
+  const existingEvents = rawExistingSource.match(/\[EVT:[^\]]*\]/g) || [];
+  const collectedEvtTag = `[EVT:pedido_coletado|${nowIso}]`;
+  const trimmedHistory = [...existingEvents, collectedEvtTag]
+    .slice(-8)
+    .join(' ');
+
+  const baseSource = rawExistingSource
+    .replace(/\s*\[COL:[^\]]*\]/g, '')
+    .replace(/\s*\[AVISO:[^\]]*\]/g, '')
+    .replace(/\s*\[EVT:[^\]]*\]/g, '')
+    .trim();
+
+  const colTag = `[COL:${nowIso}]`;
+  const noticeTag = `[AVISO:pedido_coletado|${nowIso}]`;
+  const nextSourceChannel = `${baseSource} ${colTag} ${noticeTag} ${trimmedHistory}`
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let { data: updatedRow, error } = await supabase
+    .from('deliveries')
+    .update({
+      courier_notice: 'pedido_coletado',
+      courier_notice_at: nowIso,
+      source_channel: nextSourceChannel,
+    })
+    .eq('id', orderId)
+    .select('*')
+    .single();
+
+  if (
+    error &&
+    (error.code === 'PGRST204' ||
+      error.code === '42703' ||
+      error.message.includes('courier_notice'))
+  ) {
+    const retryRes = await supabase
+      .from('deliveries')
+      .update({
+        source_channel: nextSourceChannel,
+      })
+      .eq('id', orderId)
+      .select('*')
+      .single();
+
+    updatedRow = retryRes.data;
+    error = retryRes.error;
+  }
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  const rowObj = updatedRow as DbDeliveryRow;
+  const stopsMap = await fetchStopsForDeliveries([rowObj.id]);
+  const profileMap = new Map(
+    (profilesList || []).map((p) => [p.id, p] as const)
+  );
+  const normalized = normalizeOrderFromRows(
+    rowObj,
+    stopsMap.get(rowObj.id) || [],
+    profileMap
+  );
+
+  const fallbackNotice = buildCourierQuickNotice('pedido_coletado', nowIso);
+  return {
+    ...normalized,
+    status:
+      normalized.status === 'Em Rota'
+        ? 'Coletado / Retirado'
+        : normalized.status,
+    collectedAt: normalized.collectedAt || nowIso,
+    courierQuickNotice: normalized.courierQuickNotice || fallbackNotice,
+    courierNoticeHistory:
+      normalized.courierNoticeHistory &&
+      normalized.courierNoticeHistory.length > 0
+        ? normalized.courierNoticeHistory
+        : [fallbackNotice],
+  };
+}
+
 export async function confirmDeliveryStopInSupabase(params: {
   order: Order;
   stopId: string;
@@ -2745,16 +3074,71 @@ export async function fetchProductsForProfileInSupabase(
   const cleanId = profileId.trim();
   if (!cleanId) return [];
 
-  const { data, error } = await supabase
-    .from('products')
-    .select(PRODUCT_COLUMNS)
-    .eq('profile_id', cleanId);
+  const { data, error } = await runProductQuery<DbProductRow[]>((cols) =>
+    supabase.from('products').select(cols).eq('profile_id', cleanId)
+  );
 
   if (error) {
     throw new Error(error.message);
   }
 
-  return ((data || []) as DbProductRow[]).map(normalizeProductFromDbRow);
+  return (data || []).map(normalizeProductFromDbRow);
+}
+
+async function assertApprovedPjStorefrontOwner(
+  profileId: string
+): Promise<void> {
+  const cleanId = profileId.trim();
+  if (!cleanId) {
+    throw new Error('Identificador da loja inválido.');
+  }
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('id, role, person_type, document_number, status')
+    .eq('id', cleanId)
+    .maybeSingle();
+
+  if (error) {
+    throw new Error(error.message);
+  }
+  if (!data) {
+    throw new Error('Perfil comercial não encontrado no Supabase.');
+  }
+
+  const row = data as {
+    id: string;
+    role: UserRole;
+    person_type?: string | null;
+    document_number?: string | null;
+    status: string;
+  };
+
+  if (row.role !== 'lojista') {
+    throw new Error(
+      'Apenas contas Pessoa Jurídica (PJ) aprovadas podem gerenciar vitrine, produtos ou link público de loja.'
+    );
+  }
+
+  const docDigits = onlyDigits(row.document_number || '');
+  const isPj =
+    row.person_type !== 'PF' &&
+    docDigits.length !== 11 &&
+    (row.person_type === 'PJ'
+      ? docDigits.length === 0 || isValidCnpj(docDigits)
+      : docDigits.length === 14 && isValidCnpj(docDigits));
+
+  if (!isPj) {
+    throw new Error(
+      'Contas Pessoa Física (PF / CPF) não têm acesso à vitrine ou cadastro de produtos. Apenas contas PJ / CNPJ aprovadas.'
+    );
+  }
+
+  if (mapDbStatusToApproval(row.status) !== 'Aprovado') {
+    throw new Error(
+      'Sua vitrine/loja será liberada assim que o cadastro PJ/CNPJ for aprovado pela administração.'
+    );
+  }
 }
 
 export async function upsertStoreProductInSupabase(params: {
@@ -2766,7 +3150,9 @@ export async function upsertStoreProductInSupabase(params: {
     throw new Error('Identificador da loja inválido para salvar o produto.');
   }
 
-  const payload = {
+  await assertApprovedPjStorefrontOwner(cleanProfileId);
+
+  const basePayload: Record<string, unknown> = {
     id: params.product.id,
     profile_id: cleanProfileId,
     name: params.product.name.trim(),
@@ -2777,17 +3163,24 @@ export async function upsertStoreProductInSupabase(params: {
     is_active: Boolean(params.product.active),
   };
 
-  const { data, error } = await supabase
-    .from('products')
-    .upsert(payload, { onConflict: 'id' })
-    .select(PRODUCT_COLUMNS)
-    .single();
+  const { data, error } = await runProductQuery<DbProductRow>(
+    (cols, includeCategory) => {
+      const payload = includeCategory
+        ? { ...basePayload, category: params.product.category?.trim() || null }
+        : basePayload;
+      return supabase
+        .from('products')
+        .upsert(payload, { onConflict: 'id' })
+        .select(cols)
+        .single();
+    }
+  );
 
   if (error) {
     throw new Error(error.message);
   }
 
-  return normalizeProductFromDbRow(data as DbProductRow);
+  return normalizeProductFromDbRow(data as unknown as DbProductRow);
 }
 
 export async function toggleStoreProductActiveInSupabase(params: {
@@ -2795,25 +3188,31 @@ export async function toggleStoreProductActiveInSupabase(params: {
   profileId: string;
   isActive: boolean;
 }): Promise<StoreProduct> {
-  const { data, error } = await supabase
-    .from('products')
-    .update({ is_active: Boolean(params.isActive) })
-    .eq('id', params.productId)
-    .eq('profile_id', params.profileId)
-    .select(PRODUCT_COLUMNS)
-    .single();
+  await assertApprovedPjStorefrontOwner(params.profileId);
+
+  const { data, error } = await runProductQuery<DbProductRow>((cols) =>
+    supabase
+      .from('products')
+      .update({ is_active: Boolean(params.isActive) })
+      .eq('id', params.productId)
+      .eq('profile_id', params.profileId)
+      .select(cols)
+      .single()
+  );
 
   if (error) {
     throw new Error(error.message);
   }
 
-  return normalizeProductFromDbRow(data as DbProductRow);
+  return normalizeProductFromDbRow(data as unknown as DbProductRow);
 }
 
 export async function deleteStoreProductInSupabase(params: {
   productId: string;
   profileId: string;
 }): Promise<void> {
+  await assertApprovedPjStorefrontOwner(params.profileId);
+
   const { error } = await supabase
     .from('products')
     .delete()
@@ -2830,6 +3229,8 @@ export async function saveMerchantStorefrontInSupabase(params: {
   storefront: MerchantStorefrontConfig;
   storePixKey?: string;
 }): Promise<Profile> {
+  await assertApprovedPjStorefrontOwner(params.profileId);
+
   const { data: existingRow, error: fetchError } = await supabase
     .from('profiles')
     .select('company_legal_name')
@@ -2915,28 +3316,52 @@ export async function fetchPublicMerchantStorefrontInSupabase(
   const cleanId = merchantId.trim();
   if (!cleanId) return null;
 
-  const { data: row, error } = await supabase
+  const baseCols =
+    'id, name, phone, person_type, document_number, company_legal_name, role, pix_key, rating_avg, rating_count, status, created_at';
+  let rowRes = await supabase
     .from('profiles')
     .select(
-      'id, name, phone, person_type, company_legal_name, role, pix_key, rating_avg, rating_count, status, created_at'
+      supportsBusinessSegmentColumn !== false
+        ? `${baseCols}, business_segment`
+        : baseCols
     )
     .eq('id', cleanId)
     .maybeSingle();
 
-  if (error) {
-    throw new Error(error.message);
+  if (rowRes.error && isMissingBusinessSegmentError(rowRes.error)) {
+    supportsBusinessSegmentColumn = false;
+    rowRes = await supabase
+      .from('profiles')
+      .select(baseCols)
+      .eq('id', cleanId)
+      .maybeSingle();
+  } else if (!rowRes.error && supportsBusinessSegmentColumn !== false) {
+    supportsBusinessSegmentColumn = true;
   }
+
+  if (rowRes.error) {
+    throw new Error(rowRes.error.message);
+  }
+  const row = rowRes.data;
   if (!row) return null;
 
   const merchant = normalizeProfileFromRow(row as unknown as DbProfileRow);
+  if (!canAccessMerchantStorefront(merchant)) {
+    return null;
+  }
+
   const [platformPixKey, dbProducts] = await Promise.all([
     fetchPlatformPixKey().catch(() => null),
     fetchProductsForProfileInSupabase(cleanId).catch(() => null),
   ]);
 
   const legacyProducts = merchant.storefront?.products || [];
-  const resolvedProducts =
+  const rawProducts =
     dbProducts && dbProducts.length > 0 ? dbProducts : legacyProducts;
+  const resolvedProducts = rawProducts.map((p) => ({
+    ...p,
+    category: p.category || merchant.businessSegment || undefined,
+  }));
 
   const baseStorefront: MerchantStorefrontConfig = {
     ...(merchant.storefront || {}),
@@ -2978,6 +3403,7 @@ export async function fetchPublicMerchantStorefrontInSupabase(
 export interface PublicActiveStorefrontListing {
   merchantId: string;
   storeName: string;
+  businessSegment?: string;
   storeDescription?: string;
   storeAddress: string;
   neighborhood: string;
@@ -2997,19 +3423,45 @@ export interface PublicLandingCatalogData {
 /**
  * Consulta pública do Comércio Local no RotaJusta:
  * carrega os produtos ativos da tabela `public.products` (`is_active = true`)
- * e associa ao nome e localização da loja parceira aprovada (sem expor CPF/CNPJ, telefone ou PIN).
+ * e associa ao nome, segmento e localização da loja parceira aprovada (sem expor CPF/CNPJ, telefone ou PIN).
  */
 export async function fetchPublicLandingCatalogInSupabase(): Promise<PublicLandingCatalogData> {
-  const [productsRes, profilesRes, platformPixKey] = await Promise.all([
-    supabase.from('products').select(PRODUCT_COLUMNS).eq('is_active', true),
-    supabase
+  const baseStoreProfileCols =
+    'id, name, person_type, document_number, company_legal_name, role, pix_key, rating_avg, rating_count, status, created_at';
+
+  const fetchStoreProfiles = async () => {
+    const includeSeg = supportsBusinessSegmentColumn !== false;
+    const cols = includeSeg
+      ? `${baseStoreProfileCols}, business_segment`
+      : baseStoreProfileCols;
+    const res = await supabase
       .from('profiles')
-      .select(
-        'id, name, person_type, company_legal_name, role, pix_key, rating_avg, rating_count, status, created_at'
-      )
+      .select(cols)
       .eq('status', 'aprovado')
-      .in('role', ['lojista', 'admin'])
-      .order('created_at', { ascending: false }),
+      .eq('role', 'lojista')
+      .order('created_at', { ascending: false });
+
+    if (!res.error) {
+      if (includeSeg) supportsBusinessSegmentColumn = true;
+      return res;
+    }
+    if (includeSeg && isMissingBusinessSegmentError(res.error)) {
+      supportsBusinessSegmentColumn = false;
+      return supabase
+        .from('profiles')
+        .select(baseStoreProfileCols)
+        .eq('status', 'aprovado')
+        .eq('role', 'lojista')
+        .order('created_at', { ascending: false });
+    }
+    return res;
+  };
+
+  const [productsRes, profilesRes, platformPixKey] = await Promise.all([
+    runProductQuery<DbProductRow[]>((cols) =>
+      supabase.from('products').select(cols).eq('is_active', true)
+    ),
+    fetchStoreProfiles(),
     fetchPlatformPixKey().catch(() => null),
   ]);
 
@@ -3021,7 +3473,7 @@ export async function fetchPublicLandingCatalogInSupabase(): Promise<PublicLandi
   }
 
   const activeProductsByProfile = new Map<string, StoreProduct[]>();
-  for (const row of (productsRes.data || []) as DbProductRow[]) {
+  for (const row of productsRes.data || []) {
     const normalized = normalizeProductFromDbRow(row);
     const list = activeProductsByProfile.get(row.profile_id) || [];
     list.push(normalized);
@@ -3030,14 +3482,22 @@ export async function fetchPublicLandingCatalogInSupabase(): Promise<PublicLandi
 
   const listings: PublicActiveStorefrontListing[] = [];
 
-  for (const row of (profilesRes.data || []) as DbProfileRow[]) {
+  for (const row of (profilesRes.data || []) as unknown as DbProfileRow[]) {
     const profile = normalizeProfileFromRow(row);
+    if (!canAccessMerchantStorefront(profile) || !isPessoaJuridicaProfile(profile)) {
+      continue;
+    }
     const sf = profile.storefront;
     const dbProducts = activeProductsByProfile.get(profile.id) || [];
     const legacyActive = (sf?.products || []).filter((p) => p.active);
-    const activeProducts = dbProducts.length > 0 ? dbProducts : legacyActive;
+    const rawActiveProducts = dbProducts.length > 0 ? dbProducts : legacyActive;
 
-    if (activeProducts.length === 0) continue;
+    if (rawActiveProducts.length === 0) continue;
+
+    const activeProducts = rawActiveProducts.map((p) => ({
+      ...p,
+      category: p.category || profile.businessSegment || undefined,
+    }));
 
     const resolvedAddress = sf?.storeAddress || 'Rua dos Andradas, 1234';
     const resolvedNeighborhood = sf?.storeNeighborhood || 'Centro Histórico';
@@ -3054,6 +3514,7 @@ export async function fetchPublicLandingCatalogInSupabase(): Promise<PublicLandi
       merchantId: profile.id,
       storeName:
         sf?.storeName || profile.businessName || profile.name || 'Loja Local',
+      businessSegment: profile.businessSegment || undefined,
       storeDescription: sf?.storeDescription,
       storeAddress: resolvedAddress,
       neighborhood: resolvedNeighborhood,

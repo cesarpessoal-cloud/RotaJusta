@@ -1,12 +1,37 @@
 import {
   MerchantStorefrontConfig,
+  Profile,
   StorefrontOrderSummary,
   StoreProduct,
   VehicleType,
 } from '../types';
+import { isValidCnpj, onlyDigits } from './documentValidation';
 import { formatBRL } from './pricing';
 
 export const VITRINE_META_MARKER = '__RJ_VITRINE__:';
+
+export function isPessoaJuridicaProfile(profile?: Profile | null): boolean {
+  if (!profile) return false;
+  if (profile.personType === 'PF') return false;
+  const docDigits = onlyDigits(profile.documentNumber || profile.document || '');
+  if (docDigits.length === 11) return false;
+  if (profile.personType === 'PJ') {
+    return docDigits.length === 0 ? true : isValidCnpj(docDigits);
+  }
+  return docDigits.length === 14 && isValidCnpj(docDigits);
+}
+
+export function canAccessMerchantStorefront(profile?: Profile | null): boolean {
+  if (!profile) return false;
+  if (profile.role !== 'lojista') return false;
+  return isPessoaJuridicaProfile(profile) && profile.approvalStatus === 'Aprovado';
+}
+
+export function isPendingPjMerchant(profile?: Profile | null): boolean {
+  if (!profile) return false;
+  if (profile.role !== 'lojista') return false;
+  return isPessoaJuridicaProfile(profile) && profile.approvalStatus !== 'Aprovado';
+}
 
 export interface VehicleOptionItem {
   value: VehicleType;

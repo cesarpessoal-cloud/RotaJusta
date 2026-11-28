@@ -35,6 +35,8 @@ import {
   buildMerchantShareWhatsAppMessage,
   buildTrackingUrl,
   buildWhatsAppUrl,
+  isOrderAssignedActive,
+  isOrderFinished,
   QUICK_NOTICE_META,
 } from '../utils/quickNotice';
 import {
@@ -55,6 +57,8 @@ interface PublicTrackingPageProps {
 function getOrderStatusLabel(status: Order['status']): string {
   if (status === 'Aguardando') return 'Aguardando entregador';
   if (status === 'Em Rota') return 'Em Rota';
+  if (status === 'Coletado / Retirado') return 'Coletado / Retirado';
+  if (status === 'Cancelado') return 'Cancelado';
   return 'Entregue';
 }
 
@@ -239,7 +243,7 @@ export function PublicTrackingPage({
       .subscribe();
 
     const pollInterval =
-      order.status !== 'Entregue'
+      !isOrderFinished(order.status)
         ? window.setInterval(() => {
             void refreshCurrentOrder();
           }, 15000)
@@ -518,7 +522,14 @@ export function PublicTrackingPage({
                       <Hash className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                       <span>{order.code.replace(/^#/, '')}</span>
                     </span>
-                    <OrderStatusBadge status={order.status} />
+                    <OrderStatusBadge
+                      status={order.status}
+                      timestamp={
+                        order.status === 'Coletado / Retirado'
+                          ? order.collectedAt
+                          : undefined
+                      }
+                    />
                     {order.type === 'frete' && <FreightBadge compact />}
                   </div>
 
@@ -564,7 +575,9 @@ export function PublicTrackingPage({
               </div>
 
               {/* Active Real-Time Status Notice */}
-              {order.status === 'Em Rota' && order.courierQuickNotice && activeNoticeMeta && (
+              {isOrderAssignedActive(order.status) &&
+                order.courierQuickNotice &&
+                activeNoticeMeta && (
                 <div
                   role="status"
                   aria-live="polite"

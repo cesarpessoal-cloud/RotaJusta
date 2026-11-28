@@ -1,4 +1,4 @@
-import { CourierQuickNotice, CourierQuickNoticeType } from '../types';
+import { CourierQuickNotice, CourierQuickNoticeType, Order, OrderStatus } from '../types';
 
 export interface QuickNoticeMeta {
   type: CourierQuickNoticeType;
@@ -27,6 +27,15 @@ export const QUICK_NOTICE_META: Record<CourierQuickNoticeType, QuickNoticeMeta> 
     clientSubtext:
       'O entregador já está aguardando para retirar o pedido. Confira o código antes de entregar.',
     tone: 'amber',
+  },
+  pedido_coletado: {
+    type: 'pedido_coletado',
+    stage: 'pickup',
+    courierButtonLabel: 'Pedido coletado / retirado',
+    clientHeadline: 'Pedido coletado / retirado pelo entregador!',
+    clientSubtext:
+      'O entregador já retirou o pedido no local de coleta e está seguindo para a entrega.',
+    tone: 'emerald',
   },
   chegando_entrega: {
     type: 'chegando_entrega',
@@ -73,9 +82,62 @@ export function isCourierQuickNoticeType(
   return (
     value === 'chegando_coleta' ||
     value === 'chegou_coleta' ||
+    value === 'pedido_coletado' ||
     value === 'chegando_entrega' ||
     value === 'chegou_entrega'
   );
+}
+
+export function isOrderInProgress(status: OrderStatus): boolean {
+  return (
+    status === 'Aguardando' ||
+    status === 'Em Rota' ||
+    status === 'Coletado / Retirado'
+  );
+}
+
+export function isOrderFinished(status: OrderStatus): boolean {
+  return status === 'Entregue' || status === 'Cancelado';
+}
+
+export function isOrderAssignedActive(status: OrderStatus): boolean {
+  return status === 'Em Rota' || status === 'Coletado / Retirado';
+}
+
+export function formatShortTimeBR(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('pt-BR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export function getOrderShortSummary(order: Order): string {
+  if (order.storefrontOrder && order.storefrontOrder.items.length > 0) {
+    const itemsText = order.storefrontOrder.items
+      .slice(0, 2)
+      .map((it) => `${it.quantity}x ${it.name}`)
+      .join(', ');
+    const extraCount =
+      order.storefrontOrder.items.length > 2
+        ? ` +${order.storefrontOrder.items.length - 2}`
+        : '';
+    return `${itemsText}${extraCount} · Entrega em ${order.destinationNeighborhood}`;
+  }
+  if (order.type === 'frete') {
+    const cargo = order.freightDetails?.cargoDescription || 'Pequeno Frete';
+    return `${cargo} · ${order.pickupNeighborhood} → ${order.destinationNeighborhood}`;
+  }
+  if (order.type === 'rota') {
+    return `Rota (${order.packageCount} pacotes) · ${order.pickupNeighborhood} → ${order.destinationNeighborhood}`;
+  }
+  const distText =
+    order.distanceKm !== undefined
+      ? ` (${order.distanceKm.toLocaleString('pt-BR')} km)`
+      : '';
+  return `${order.pickupNeighborhood} → ${order.destinationNeighborhood}${distText}`;
 }
 
 export function buildTrackingUrl(orderCodeOrId: string): string {
@@ -160,7 +222,9 @@ export function buildQuickNoticeWhatsAppMessage(params: {
 
   let body: string;
   if (stage === 'pickup') {
-    if (activeNoticeType === 'chegou_coleta') {
+    if (activeNoticeType === 'pedido_coletado') {
+      body = `${intro}${vehicleDetail}. Já coletei/retirei o pedido ${orderCode} e estou seguindo para o destino.`;
+    } else if (activeNoticeType === 'chegou_coleta') {
       body = `${intro}${vehicleDetail}. Já cheguei no local de coleta para retirar o pedido ${orderCode}.`;
     } else {
       body = `${intro}${vehicleDetail}. Estou chegando para retirar o pedido ${orderCode}.`;

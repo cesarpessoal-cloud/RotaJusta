@@ -7,6 +7,8 @@ import {
   Camera,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   ExternalLink,
   Flag,
@@ -16,6 +18,7 @@ import {
   MessageCircle,
   Navigation,
   Package,
+  PackageCheck,
   QrCode,
   ShieldCheck,
   ShoppingBag,
@@ -69,6 +72,10 @@ import {
   buildTrackingUrl,
   buildWhatsAppUrl,
   extractBrPhoneDigits,
+  formatShortTimeBR,
+  getOrderShortSummary,
+  isOrderAssignedActive,
+  isOrderFinished,
   QUICK_NOTICE_META,
 } from '../utils/quickNotice';
 import { formatPickupScheduleLabel } from '../utils/schedule';
@@ -112,6 +119,7 @@ interface CourierBoardProps {
     noticeType: CourierQuickNoticeType,
     stopSequence?: number
   ) => Promise<void>;
+  onConfirmOrderCollected?: (orderId: string) => Promise<void>;
   onConfirmStop: (
     orderId: string,
     stopId: string,
@@ -146,6 +154,7 @@ export function CourierBoard({
   onSelectCourier,
   onAcceptOrder,
   onSendQuickNotice,
+  onConfirmOrderCollected,
   onConfirmStop,
   onCompleteOrder,
   onUpdateBikeRadius,
@@ -165,6 +174,13 @@ export function CourierBoard({
   }, [lockedCourier, approvedCouriers, activeCourierId]);
 
   const [activeTab, setActiveTab] = useState<CourierTabId>('ofertas');
+  const [ordersScopeTab, setOrdersScopeTab] = useState<'em_curso' | 'finalizados'>(
+    'em_curso'
+  );
+  const [collectingOrderId, setCollectingOrderId] = useState<string | null>(null);
+  const [expandedActiveOrderIds, setExpandedActiveOrderIds] = useState<
+    Record<string, boolean>
+  >({});
 
   const [confirmingStopId, setConfirmingStopId] = useState<string | null>(null);
   const [receiverInputs, setReceiverInputs] = useState<Record<string, string>>({});
@@ -313,7 +329,9 @@ export function CourierBoard({
   const myActiveOrders = useMemo(() => {
     if (!activeCourier) return [];
     return orders.filter(
-      (o) => o.status === 'Em Rota' && o.assignedCourierId === activeCourier.id
+      (o) =>
+        isOrderAssignedActive(o.status) &&
+        o.assignedCourierId === activeCourier.id
     );
   }, [orders, activeCourier]);
 
@@ -325,7 +343,7 @@ export function CourierBoard({
   const myCompletedOrders = useMemo(() => {
     if (!activeCourier) return [];
     return orders.filter(
-      (o) => o.status === 'Entregue' && o.assignedCourierId === activeCourier.id
+      (o) => isOrderFinished(o.status) && o.assignedCourierId === activeCourier.id
     );
   }, [orders, activeCourier]);
 
@@ -553,6 +571,20 @@ export function CourierBoard({
     }
   };
 
+  const handleConfirmCollectedClick = async (orderId: string) => {
+    if (!onConfirmOrderCollected) return;
+    setCollectingOrderId(orderId);
+    try {
+      await onConfirmOrderCollected(orderId);
+      setGpsStageByOrder((prev) => ({
+        ...prev,
+        [orderId]: 'delivery',
+      }));
+    } finally {
+      setCollectingOrderId(null);
+    }
+  };
+
   if (!activeCourier) {
     return (
       <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center space-y-2">
@@ -725,987 +757,804 @@ export function CourierBoard({
             )}
           </section>
 
-          {/* Featured Card: Entrega / Frete em Andamento */}
-          {myActiveOrders.length > 0 && (
-            <section className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-lg sm:text-xl font-bold text-zinc-900">
-                    Entrega / Frete em Andamento
-                  </h2>
-                  <p className="text-xs text-zinc-500">
-                    Siga a rota no mapa, abra no GPS e registre a foto de
-                    comprovação em cada parada.
-                  </p>
-                </div>
-                <span className="font-mono text-xs font-bold text-emerald-700 tabular-nums">
-                  {myActiveOrders.length} ativa(s)
+          {/* Em curso vs Finalizados Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div
+              role="tablist"
+              aria-label="Separar pedidos em curso e finalizados"
+              className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 bg-zinc-100 p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={ordersScopeTab === 'em_curso'}
+                onClick={() => setOrdersScopeTab('em_curso')}
+                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  ordersScopeTab === 'em_curso'
+                    ? 'bg-white text-emerald-800 shadow-xs'
+                    : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                <span>Em curso</span>
+                <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[11px] font-bold text-emerald-800 tabular-nums">
+                  {offersBadgeCount}
                 </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={ordersScopeTab === 'finalizados'}
+                onClick={() => setOrdersScopeTab('finalizados')}
+                className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  ordersScopeTab === 'finalizados'
+                    ? 'bg-white text-zinc-900 shadow-xs'
+                    : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                <span>Finalizados</span>
+                <span className="rounded bg-zinc-200/80 px-1.5 py-0.5 font-mono text-[11px] font-bold text-zinc-700 tabular-nums">
+                  {myCompletedOrders.length}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {ordersScopeTab === 'finalizados' ? (
+            <section className="space-y-4">
+              <div>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-zinc-900">
+                  Corridas Finalizadas
+                </h2>
+                <p className="text-xs text-zinc-500">
+                  Histórico de entregas concluídas ou canceladas.
+                </p>
               </div>
 
-              <div className="space-y-5">
-                {myActiveOrders.map((order) => {
-                  const deliveredCount = order.stops.filter(
-                    (s) => s.delivered
-                  ).length;
-                  const allStopsDelivered =
-                    order.stops.length > 0 &&
-                    deliveredCount === order.stops.length;
-                  const settlement = getCourierSettlementForOrder(
-                    order,
-                    activeCourier.propulsion || 'Combustão',
-                    activeCourier.vehicleType
-                  );
-                  const scheduleLabel = formatPickupScheduleLabel(
-                    order.pickupSchedule
-                  );
-                  const nextPendingStop =
-                    order.stops.find((s) => !s.delivered) || order.stops[0];
-                  const gpsStage: 'pickup' | 'delivery' =
-                    gpsStageByOrder[order.id] ??
-                    (deliveredCount > 0 ? 'delivery' : 'pickup');
-                  const gpsTarget =
-                    gpsStage === 'pickup' || !nextPendingStop
-                      ? {
-                          label: 'Ponto de Coleta',
-                          address: order.pickupAddress,
-                          neighborhood: order.pickupNeighborhood,
-                          lat: order.pickupLat,
-                          lng: order.pickupLng,
-                        }
-                      : {
-                          label:
-                            order.stops.length > 1
-                              ? `Entrega #${nextPendingStop.sequence}`
-                              : 'Ponto de Entrega',
-                          address: nextPendingStop.address,
-                          neighborhood: nextPendingStop.neighborhood,
-                          lat: nextPendingStop.lat,
-                          lng: nextPendingStop.lng,
-                        };
-                  const googleMapsNavUrl = buildGoogleMapsStopUrl(gpsTarget);
-                  const wazeNavUrl = buildWazeStopUrl(gpsTarget);
+              {myCompletedOrders.length === 0 ? (
+                <div className="rounded-2xl border border-zinc-200 bg-white p-8 text-center space-y-1.5">
+                  <p className="text-sm font-semibold text-zinc-900">
+                    Nenhuma corrida finalizada ainda.
+                  </p>
+                  <p className="text-xs text-zinc-500">
+                    Suas entregas concluídas aparecerão aqui e em Financeiro & Ganhos.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-zinc-200 rounded-2xl border border-zinc-200 bg-white overflow-hidden">
+                  {myCompletedOrders.map((order) => {
+                    const netValue = order.netCourierPayout ?? order.basePayout;
+                    return (
+                      <div
+                        key={order.id}
+                        className="p-4 sm:p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-sm font-bold text-zinc-950">
+                              {order.code}
+                            </span>
+                            <span className="text-sm font-semibold text-zinc-900">
+                              {order.merchantName}
+                            </span>
+                            <OrderStatusBadge status={order.status} />
+                          </div>
+                          <p className="text-xs text-zinc-600">
+                            {getOrderShortSummary(order)} ·{' '}
+                            {formatDateTimeBR(order.completedAt || order.createdAt)}
+                          </p>
+                        </div>
 
-                  const pickupContactPhone =
-                    order.merchantPhone ||
-                    (extractBrPhoneDigits(order.pickupAddress)
-                      ? order.pickupAddress
-                      : null);
-                  const deliveryContactPhone =
-                    (nextPendingStop &&
-                    extractBrPhoneDigits(nextPendingStop.recipientNote)
-                      ? nextPendingStop.recipientNote
-                      : nextPendingStop &&
-                        extractBrPhoneDigits(nextPendingStop.expectedRecipient)
-                      ? nextPendingStop.expectedRecipient
-                      : null) ||
-                    (order.flowDirection === 'receber'
-                      ? order.merchantPhone
-                      : order.merchantPhone);
+                        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                          <span className="font-mono text-base font-bold text-emerald-700 tabular-nums">
+                            +{formatBRL(netValue)}
+                          </span>
+                          <PaymentStatusBadge status={order.paymentStatus} compact />
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('financeiro')}
+                            className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 whitespace-nowrap"
+                          >
+                            Ver no Financeiro
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          ) : (
+            <>
+              {/* Featured Section: Entregas / Fretes Em Curso */}
+              {myActiveOrders.length > 0 && (
+                <section className="space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h2 className="font-display text-lg sm:text-xl font-bold text-zinc-900">
+                        Em Curso ({myActiveOrders.length})
+                      </h2>
+                      <p className="text-xs text-zinc-500">
+                        Confirme a coleta no balcão e registre a entrega com foto no destino.
+                      </p>
+                    </div>
+                  </div>
 
-                  const activeNotice = order.courierQuickNotice;
-                  const trackingUrl = buildTrackingUrl(order.code);
-                  const whatsappMessage = buildQuickNoticeWhatsAppMessage({
-                    stage: gpsStage,
-                    orderCode: order.code,
-                    activeNoticeType: activeNotice?.type,
-                    courierName: activeCourier.name,
-                    vehicleType: activeCourier.vehicleType,
-                    vehicleModel: activeCourier.vehicleModel,
-                    vehicleColor: activeCourier.vehicleColor,
-                    vehiclePlate: activeCourier.plate,
-                    trackingUrl,
-                  });
-                  const whatsappHref = buildWhatsAppUrl({
-                    phone:
-                      gpsStage === 'pickup'
-                        ? pickupContactPhone
-                        : deliveryContactPhone,
-                    message: whatsappMessage,
-                  });
-
-                  const triggerQuickNotice = async (
-                    noticeType: CourierQuickNoticeType
-                  ) => {
-                    if (!onSendQuickNotice) return;
-                    const key = `${order.id}:${noticeType}`;
-                    setSendingNoticeKey(key);
-                    try {
-                      await onSendQuickNotice(
-                        order.id,
-                        noticeType,
-                        gpsStage === 'delivery'
-                          ? nextPendingStop?.sequence
-                          : undefined
+                  <div className="space-y-4">
+                    {myActiveOrders.map((order) => {
+                      const deliveredCount = order.stops.filter(
+                        (s) => s.delivered
+                      ).length;
+                      const allStopsDelivered =
+                        order.stops.length > 0 &&
+                        deliveredCount === order.stops.length;
+                      const isCollected = order.status === 'Coletado / Retirado';
+                      const isCollecting = collectingOrderId === order.id;
+                      const isDetailsExpanded = Boolean(
+                        expandedActiveOrderIds[order.id]
                       );
-                    } finally {
-                      setSendingNoticeKey(null);
-                    }
-                  };
-
-                  return (
-                    <div
-                      key={order.id}
-                      className="rounded-2xl border-2 border-emerald-500/70 bg-white p-4 sm:p-5 space-y-5 shadow-xs"
-                    >
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-zinc-100 pb-4">
-                        <div className="space-y-1.5">
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
-                            <span className="font-mono font-bold text-zinc-900">
-                              {order.code}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            {order.type === 'frete' && <FreightBadge compact />}
-                            <span>{order.merchantName}</span>
-                            <RatingBadge
-                              avg={order.merchantRatingAvg}
-                              count={order.merchantRatingCount}
-                              compact
-                            />
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono font-semibold text-emerald-700 tabular-nums">
-                              {deliveredCount}/{order.stops.length} paradas
-                            </span>
-                          </div>
-                          <h3 className="font-display text-base sm:text-lg font-bold text-zinc-900">
-                            Coleta: {order.pickupNeighborhood} ({order.pickupAddress}
-                            ) → {order.destinationNeighborhood}
-                          </h3>
-                          {scheduleLabel && (
-                            <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900">
-                              <CalendarClock
-                                className="h-3.5 w-3.5 text-amber-700 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>{scheduleLabel}</span>
-                            </div>
-                          )}
-                          {order.flowDirection === 'receber' && (
-                            <p className="text-[11px] font-medium text-sky-800">
-                              Retirada em terceiros · Entrega direta ao solicitante
-                            </p>
-                          )}
-                          {order.type === 'frete' && order.freightDetails && (
-                            <p className="text-xs text-zinc-600">
-                              Carga:{' '}
-                              <strong>
-                                {order.freightDetails.cargoDescription}
-                              </strong>{' '}
-                              ·{' '}
-                              {order.freightDetails.includeHelper
-                                ? 'Com ajudante (+R$ 40,00)'
-                                : 'Sem ajudante'}{' '}
-                              · Acesso: {order.freightDetails.accessNote}
-                            </p>
-                          )}
-                          {order.storefrontOrder && (
-                            <p className="inline-flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1 text-xs text-emerald-950">
-                              <ShoppingBag
-                                className="h-3.5 w-3.5 text-emerald-700 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span className="font-semibold">Pedido da Vitrine:</span>
-                              <span>
-                                {order.storefrontOrder.items
-                                  .map((it) => `${it.quantity}x ${it.name}`)
-                                  .join(', ')}
-                              </span>
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-3">
-                          <div className="text-left sm:text-right space-y-0.5">
-                            <p className="font-mono text-lg font-bold text-emerald-700 tabular-nums">
-                              Ganho líquido: {formatBRL(settlement.netPayout)}
-                            </p>
-                            <p className="text-[11px] text-zinc-600 font-mono tabular-nums">
-                              Total: {formatBRL(order.grossTotal)} ·{' '}
-                              {settlement.evBonus > 0
-                                ? `Taxa op.: ${formatBRL(order.standardPlatformFee)} → ${formatBRL(settlement.platformFee)} (-50% Bike/EV)`
-                                : `Taxa op. inicial: ${formatBRL(settlement.platformFee)}`}
-                            </p>
-                          </div>
-                          <OrderStatusBadge status={order.status} />
-                        </div>
-                      </div>
-
-                      {/* Código Único de Retirada em Destaque (#RS-XXXX) */}
-                      <div className="rounded-2xl border-2 border-zinc-900 bg-amber-50 p-4 sm:p-5 space-y-3 shadow-xs">
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                          <div className="space-y-1">
-                            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-900">
-                              <Hash className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>Código Único de Retirada</span>
-                            </span>
-                            <p className="font-mono text-2xl sm:text-3xl font-black tracking-wider text-zinc-950">
-                              {order.code}
-                            </p>
-                          </div>
-
-                          <div className="rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-xs font-bold text-zinc-900">
-                            Informe este código no balcão na hora da retirada
-                          </div>
-                        </div>
-
-                        {order.type === 'rota' && order.stops.length > 0 && (
-                          <div className="border-t border-amber-200 pt-2.5 space-y-1.5">
-                            <p className="text-[11px] font-semibold text-amber-950">
-                              Códigos individuais dos pacotes desta Rota Consolidada:
-                            </p>
-                            <div className="flex flex-wrap gap-2">
-                              {order.stops.map((stop) => (
-                                <span
-                                  key={stop.id}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs text-zinc-800"
-                                >
-                                  <span className="font-semibold">
-                                    Pacote #{stop.sequence}:
-                                  </span>
-                                  <span className="font-mono font-extrabold text-zinc-950">
-                                    {stop.pickupCode || formatPickupCode(stop.id)}
-                                  </span>
-                                  {stop.expectedRecipient && (
-                                    <span className="text-zinc-500">
-                                      ({stop.expectedRecipient})
-                                    </span>
-                                  )}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Aviso Rápido com 1 Toque + WhatsApp Direto */}
-                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                          <div className="flex items-center gap-2">
-                            <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-white shrink-0">
-                              <BellRing className="h-4 w-4" aria-hidden="true" />
-                            </span>
-                            <div>
-                              <h4 className="text-xs sm:text-sm font-bold text-zinc-900">
-                                Aviso Rápido com 1 Toque ao Cliente ({order.code})
-                              </h4>
-                              <p className="text-[11px] text-zinc-600">
-                                Atualiza o painel do cliente em tempo real para
-                                evitar espera na rua.
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5 text-[11px] font-semibold self-start sm:self-center">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setGpsStageByOrder((prev) => ({
-                                  ...prev,
-                                  [order.id]: 'pickup',
-                                }))
-                              }
-                              className={`rounded-md px-2.5 py-1 transition-colors ${
-                                gpsStage === 'pickup'
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'text-zinc-600 hover:text-zinc-900'
-                              }`}
-                            >
-                              Etapa: Coleta
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setGpsStageByOrder((prev) => ({
-                                  ...prev,
-                                  [order.id]: 'delivery',
-                                }))
-                              }
-                              className={`rounded-md px-2.5 py-1 transition-colors ${
-                                gpsStage === 'delivery'
-                                  ? 'bg-orange-600 text-white'
-                                  : 'text-zinc-600 hover:text-zinc-900'
-                              }`}
-                            >
-                              Etapa: Entrega
-                            </button>
-                          </div>
-                        </div>
-
-                        {gpsStage === 'pickup' ? (
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                            <button
-                              type="button"
-                              disabled={
-                                sendingNoticeKey ===
-                                `${order.id}:chegando_coleta`
-                              }
-                              onClick={() =>
-                                void triggerQuickNotice('chegando_coleta')
-                              }
-                              className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors disabled:opacity-60 ${
-                                activeNotice?.type === 'chegando_coleta'
-                                  ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
-                                  : 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
-                              }`}
-                            >
-                              <BellRing
-                                className="h-4 w-4 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {sendingNoticeKey ===
-                                `${order.id}:chegando_coleta`
-                                  ? 'Enviando...'
-                                  : QUICK_NOTICE_META.chegando_coleta
-                                      .courierButtonLabel}
-                              </span>
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={
-                                sendingNoticeKey ===
-                                `${order.id}:chegou_coleta`
-                              }
-                              onClick={() =>
-                                void triggerQuickNotice('chegou_coleta')
-                              }
-                              className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors disabled:opacity-60 ${
-                                activeNotice?.type === 'chegou_coleta'
-                                  ? 'border-amber-600 bg-amber-600 text-white shadow-xs'
-                                  : 'border-amber-500 bg-amber-500 text-zinc-950 hover:bg-amber-600 hover:text-white'
-                              }`}
-                            >
-                              <MapPin
-                                className="h-4 w-4 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {sendingNoticeKey ===
-                                `${order.id}:chegou_coleta`
-                                  ? 'Enviando...'
-                                  : QUICK_NOTICE_META.chegou_coleta
-                                      .courierButtonLabel}
-                              </span>
-                            </button>
-
-                            <a
-                              href={whatsappHref}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-green-600 bg-green-600 px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-green-700 shadow-xs"
-                            >
-                              <MessageCircle
-                                className="h-4 w-4 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>WhatsApp (Lojista)</span>
-                              <ExternalLink
-                                className="h-3.5 w-3.5 shrink-0 opacity-85"
-                                aria-hidden="true"
-                              />
-                            </a>
-                          </div>
-                        ) : (
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                            <button
-                              type="button"
-                              disabled={
-                                sendingNoticeKey ===
-                                `${order.id}:chegando_entrega`
-                              }
-                              onClick={() =>
-                                void triggerQuickNotice('chegando_entrega')
-                              }
-                              className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors disabled:opacity-60 ${
-                                activeNotice?.type === 'chegando_entrega'
-                                  ? 'border-blue-700 bg-blue-700 text-white shadow-xs'
-                                  : 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
-                              }`}
-                            >
-                              <BellRing
-                                className="h-4 w-4 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {sendingNoticeKey ===
-                                `${order.id}:chegando_entrega`
-                                  ? 'Enviando...'
-                                  : QUICK_NOTICE_META.chegando_entrega
-                                      .courierButtonLabel}
-                              </span>
-                            </button>
-
-                            <button
-                              type="button"
-                              disabled={
-                                sendingNoticeKey ===
-                                `${order.id}:chegou_entrega`
-                              }
-                              onClick={() =>
-                                void triggerQuickNotice('chegou_entrega')
-                              }
-                              className={`min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors disabled:opacity-60 ${
-                                activeNotice?.type === 'chegou_entrega'
-                                  ? 'border-emerald-700 bg-emerald-700 text-white shadow-xs'
-                                  : 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
-                              }`}
-                            >
-                              <MapPin
-                                className="h-4 w-4 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {sendingNoticeKey ===
-                                `${order.id}:chegou_entrega`
-                                  ? 'Enviando...'
-                                  : QUICK_NOTICE_META.chegou_entrega
-                                      .courierButtonLabel}
-                              </span>
-                            </button>
-
-                            <a
-                              href={whatsappHref}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-green-600 bg-green-600 px-3 py-2.5 text-xs font-bold text-white transition-colors hover:bg-green-700 shadow-xs"
-                            >
-                              <MessageCircle
-                                className="h-4 w-4 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>WhatsApp (Destinatário)</span>
-                              <ExternalLink
-                                className="h-3.5 w-3.5 shrink-0 opacity-85"
-                                aria-hidden="true"
-                              />
-                            </a>
-                          </div>
-                        )}
-
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between text-[11px]">
-                          {activeNotice ? (
-                            <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-900">
-                              <CheckCircle2
-                                className="h-3.5 w-3.5 text-emerald-600 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                Aviso ativo em tempo real: &ldquo;
-                                {activeNotice.message}&rdquo; ·{' '}
-                                {formatDateTimeBR(activeNotice.updatedAt)}
-                              </span>
-                            </span>
-                          ) : (
-                            <span className="text-zinc-500">
-                              Toque em &ldquo;Estou chegando&rdquo; ou &ldquo;Cheguei&rdquo;
-                              para gravar o horário e notificar o lojista e o destinatário em tempo real.
-                            </span>
-                          )}
-
-                          {gpsStage === 'pickup' && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setGpsStageByOrder((prev) => ({
-                                  ...prev,
-                                  [order.id]: 'delivery',
-                                }))
-                              }
-                              className="font-bold text-orange-700 hover:text-orange-800 underline underline-offset-2 self-start sm:self-center shrink-0"
-                            >
-                              Já retirei o pacote → Mudar para Entrega
-                            </button>
-                          )}
-                        </div>
-
-                        {order.courierNoticeHistory &&
-                          order.courierNoticeHistory.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 border-t border-emerald-200/70 pt-2">
-                              {order.courierNoticeHistory.map((evt, idx) => (
-                                <span
-                                  key={`${evt.type}-${evt.updatedAt}-${idx}`}
-                                  className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white px-2 py-0.5 text-[10px] font-medium text-zinc-700"
-                                >
-                                  <Clock
-                                    className="h-3 w-3 text-emerald-600 shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                  <span>
-                                    {QUICK_NOTICE_META[evt.type].courierButtonLabel}
-                                  </span>
-                                  <span className="font-mono text-zinc-500">
-                                    {formatDateTimeBR(evt.updatedAt)}
-                                  </span>
-                                </span>
-                              ))}
-                            </div>
-                          )}
-                      </div>
-
-                      {/* Map + Sequential Stops List */}
-                      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 items-start">
-                        <div className="lg:col-span-5 space-y-3">
-                          <PortoAlegreMap
-                            pickup={{
-                              label: order.merchantName,
+                      const settlement = getCourierSettlementForOrder(
+                        order,
+                        activeCourier.propulsion || 'Combustão',
+                        activeCourier.vehicleType
+                      );
+                      const nextPendingStop =
+                        order.stops.find((s) => !s.delivered) || order.stops[0];
+                      const gpsStage: 'pickup' | 'delivery' =
+                        gpsStageByOrder[order.id] ??
+                        (isCollected || deliveredCount > 0
+                          ? 'delivery'
+                          : 'pickup');
+                      const gpsTarget =
+                        gpsStage === 'pickup' || !nextPendingStop
+                          ? {
+                              label: 'Ponto de Coleta',
                               address: order.pickupAddress,
                               neighborhood: order.pickupNeighborhood,
                               lat: order.pickupLat,
                               lng: order.pickupLng,
-                            }}
-                            stops={order.stops}
-                            orderCode={order.code}
-                            heightClass="h-[260px] lg:h-[340px]"
-                            title={`Rota ${order.code} · Porto Alegre`}
-                          />
+                            }
+                          : {
+                              label:
+                                order.stops.length > 1
+                                  ? `Entrega #${nextPendingStop.sequence}`
+                                  : 'Ponto de Entrega',
+                              address: nextPendingStop.address,
+                              neighborhood: nextPendingStop.neighborhood,
+                              lat: nextPendingStop.lat,
+                              lng: nextPendingStop.lng,
+                            };
+                      const googleMapsNavUrl = buildGoogleMapsStopUrl(gpsTarget);
+                      const wazeNavUrl = buildWazeStopUrl(gpsTarget);
 
-                          {/* Native GPS App Navigation Shortcuts */}
-                          <div className="rounded-xl border border-zinc-200 bg-zinc-50/90 p-3.5 space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-zinc-900">
-                                <Navigation
-                                  className="h-3.5 w-3.5 text-emerald-600"
-                                  aria-hidden="true"
+                      const pickupContactPhone =
+                        order.merchantPhone ||
+                        (extractBrPhoneDigits(order.pickupAddress)
+                          ? order.pickupAddress
+                          : null);
+                      const deliveryContactPhone =
+                        (nextPendingStop &&
+                        extractBrPhoneDigits(nextPendingStop.recipientNote)
+                          ? nextPendingStop.recipientNote
+                          : nextPendingStop &&
+                            extractBrPhoneDigits(nextPendingStop.expectedRecipient)
+                          ? nextPendingStop.expectedRecipient
+                          : null) || order.merchantPhone;
+
+                      const activeNotice = order.courierQuickNotice;
+                      const trackingUrl = buildTrackingUrl(order.code);
+                      const whatsappMessage = buildQuickNoticeWhatsAppMessage({
+                        stage: gpsStage,
+                        orderCode: order.code,
+                        activeNoticeType: activeNotice?.type,
+                        courierName: activeCourier.name,
+                        vehicleType: activeCourier.vehicleType,
+                        vehicleModel: activeCourier.vehicleModel,
+                        vehicleColor: activeCourier.vehicleColor,
+                        vehiclePlate: activeCourier.plate,
+                        trackingUrl,
+                      });
+                      const whatsappHref = buildWhatsAppUrl({
+                        phone:
+                          gpsStage === 'pickup'
+                            ? pickupContactPhone
+                            : deliveryContactPhone,
+                        message: whatsappMessage,
+                      });
+
+                      const triggerQuickNotice = async (
+                        noticeType: CourierQuickNoticeType
+                      ) => {
+                        if (!onSendQuickNotice) return;
+                        const key = `${order.id}:${noticeType}`;
+                        setSendingNoticeKey(key);
+                        try {
+                          await onSendQuickNotice(
+                            order.id,
+                            noticeType,
+                            gpsStage === 'delivery'
+                              ? nextPendingStop?.sequence
+                              : undefined
+                          );
+                        } finally {
+                          setSendingNoticeKey(null);
+                        }
+                      };
+
+                      const customerOrRecipient =
+                        order.storefrontOrder?.customerName ||
+                        nextPendingStop?.expectedRecipient ||
+                        order.destinationNeighborhood;
+
+                      return (
+                        <div
+                          key={order.id}
+                          className="rounded-2xl border-2 border-emerald-500/70 bg-white p-4 sm:p-5 space-y-4 shadow-xs"
+                        >
+                          {/* Clean Primary Card Top: Code/Client · Status Badge · Short Summary · Primary Action */}
+                          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                            <div className="space-y-1.5 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-sm font-black text-zinc-950">
+                                  {order.code}
+                                </span>
+                                <span className="text-sm font-bold text-zinc-900">
+                                  {order.merchantName} → {customerOrRecipient}
+                                </span>
+                                <OrderStatusBadge
+                                  status={order.status}
+                                  timestamp={
+                                    isCollected ? order.collectedAt : undefined
+                                  }
                                 />
-                                Navegação GPS
-                              </span>
-                              <div className="inline-flex rounded-lg border border-zinc-200 bg-white p-0.5 text-[11px] font-semibold">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setGpsStageByOrder((prev) => ({
-                                      ...prev,
-                                      [order.id]: 'pickup',
-                                    }))
-                                  }
-                                  className={`rounded-md px-2.5 py-1 transition-colors ${
-                                    gpsStage === 'pickup'
-                                      ? 'bg-emerald-600 text-white'
-                                      : 'text-zinc-600 hover:text-zinc-900'
-                                  }`}
-                                >
-                                  Ir para Coleta
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setGpsStageByOrder((prev) => ({
-                                      ...prev,
-                                      [order.id]: 'delivery',
-                                    }))
-                                  }
-                                  className={`rounded-md px-2.5 py-1 transition-colors ${
-                                    gpsStage === 'delivery'
-                                      ? 'bg-orange-600 text-white'
-                                      : 'text-zinc-600 hover:text-zinc-900'
-                                  }`}
-                                >
-                                  {order.stops.length > 1 && nextPendingStop
-                                    ? `Ir para Entrega #${nextPendingStop.sequence}`
-                                    : 'Ir para Entrega'}
-                                </button>
                               </div>
+
+                              <p className="text-xs text-zinc-600">
+                                {getOrderShortSummary(order)} ·{' '}
+                                <span className="font-mono font-bold text-emerald-700 tabular-nums">
+                                  Ganho {formatBRL(settlement.netPayout)}
+                                </span>{' '}
+                                ({deliveredCount}/{order.stops.length} paradas)
+                              </p>
+
+                              {!isCollected ? (
+                                <p className="text-xs font-medium text-zinc-700">
+                                  Coleta: <strong>{order.pickupAddress}</strong> ({order.pickupNeighborhood})
+                                </p>
+                              ) : nextPendingStop && !allStopsDelivered ? (
+                                <p className="text-xs font-medium text-zinc-700">
+                                  Entregar em: <strong>{nextPendingStop.address}</strong> ({nextPendingStop.neighborhood})
+                                </p>
+                              ) : null}
                             </div>
 
-                            <p className="text-xs text-zinc-600 leading-snug">
-                              <span className="font-semibold text-zinc-800">
-                                {gpsTarget.label}:
-                              </span>{' '}
-                              {gpsTarget.address} — Bairro{' '}
-                              {gpsTarget.neighborhood}
-                            </p>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                              <a
-                                href={googleMapsNavUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-600 bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white transition-colors hover:bg-emerald-700 shadow-xs"
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedActiveOrderIds((prev) => ({
+                                    ...prev,
+                                    [order.id]: !isDetailsExpanded,
+                                  }))
+                                }
+                                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 whitespace-nowrap"
                               >
-                                <MapPin
-                                  className="h-4 w-4 shrink-0"
-                                  aria-hidden="true"
-                                />
-                                <span>Abrir no Google Maps</span>
-                                <ExternalLink
-                                  className="h-3.5 w-3.5 shrink-0 opacity-85"
-                                  aria-hidden="true"
-                                />
-                              </a>
-
-                              <a
-                                href={wazeNavUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl border border-sky-600 bg-sky-600 px-3.5 py-2.5 text-xs font-bold text-white transition-colors hover:bg-sky-700 shadow-xs"
-                              >
-                                <Navigation
-                                  className="h-4 w-4 shrink-0"
-                                  aria-hidden="true"
-                                />
-                                <span>Abrir no Waze</span>
-                                <ExternalLink
-                                  className="h-3.5 w-3.5 shrink-0 opacity-85"
-                                  aria-hidden="true"
-                                />
-                              </a>
+                                <MapIcon className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                                <span>
+                                  {isDetailsExpanded
+                                    ? 'Ocultar Mapa/Detalhes'
+                                    : 'Mapa, GPS e Código'}
+                                </span>
+                                {isDetailsExpanded ? (
+                                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                                )}
+                              </button>
                             </div>
                           </div>
-                        </div>
 
-                        <div className="lg:col-span-7 space-y-3">
-                          {order.stops.map((stop) => {
-                            const isConfirming = confirmingStopId === stop.id;
-                            const gpsUrl = buildGoogleMapsStopUrl(stop);
-                            const attachedPhoto = photoInputs[stop.id];
-                            const isCompressing = compressingStopId === stop.id;
+                          {/* Primary Next Action Bar */}
+                          {!isCollected ? (
+                            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-3">
+                              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                                <div className="space-y-0.5">
+                                  <p className="text-xs font-bold text-indigo-950">
+                                    Etapa de Coleta · Código no balcão:{' '}
+                                    <span className="font-mono">{order.code}</span>
+                                  </p>
+                                  <p className="text-[11px] text-indigo-800">
+                                    Avise sua chegada ou confirme assim que retirar o pedido.
+                                  </p>
+                                </div>
 
-                            return (
-                              <div
-                                key={stop.id}
-                                className={`rounded-xl border p-4 space-y-3 ${
-                                  stop.delivered
-                                    ? 'border-emerald-200 bg-emerald-50/40'
-                                    : 'border-zinc-200 bg-zinc-50/70'
-                                }`}
-                              >
-                                <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                                  <div className="space-y-1">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-600 font-mono text-xs font-bold text-white">
-                                        {stop.sequence}
-                                      </span>
-                                      {order.type === 'rota' && (
-                                        <span className="rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] font-bold text-zinc-900">
-                                          {stop.pickupCode || formatPickupCode(stop.id)}
-                                        </span>
-                                      )}
-                                      <span className="text-sm font-semibold text-zinc-900">
-                                        {stop.address}
-                                      </span>
-                                    </div>
-                                    <p className="text-xs text-zinc-600">
-                                      Bairro {stop.neighborhood}
-                                      {stop.expectedRecipient
-                                        ? ` · Recebedor previsto: ${stop.expectedRecipient}`
-                                        : ''}
-                                    </p>
-                                    {stop.recipientNote && (
-                                      <p className="text-xs text-zinc-500">
-                                        Obs: {stop.recipientNote}
-                                      </p>
+                                {onConfirmOrderCollected && (
+                                  <button
+                                    type="button"
+                                    disabled={isCollecting}
+                                    onClick={() =>
+                                      void handleConfirmCollectedClick(order.id)
+                                    }
+                                    className="min-h-[48px] w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+                                  >
+                                    <PackageCheck
+                                      className="h-4 w-4 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                    <span>
+                                      {isCollecting
+                                        ? 'Confirmando coleta...'
+                                        : 'Pedido coletado / retirado'}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                <button
+                                  type="button"
+                                  disabled={
+                                    sendingNoticeKey ===
+                                    `${order.id}:chegando_coleta`
+                                  }
+                                  onClick={() =>
+                                    void triggerQuickNotice('chegando_coleta')
+                                  }
+                                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-600 bg-blue-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
+                                >
+                                  <BellRing className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {sendingNoticeKey ===
+                                    `${order.id}:chegando_coleta`
+                                      ? 'Enviando...'
+                                      : QUICK_NOTICE_META.chegando_coleta
+                                          .courierButtonLabel}
+                                  </span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={
+                                    sendingNoticeKey ===
+                                    `${order.id}:chegou_coleta`
+                                  }
+                                  onClick={() =>
+                                    void triggerQuickNotice('chegou_coleta')
+                                  }
+                                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-500 bg-amber-500 px-3 py-2 text-xs font-bold text-zinc-950 transition-colors hover:bg-amber-600 hover:text-white disabled:opacity-60"
+                                >
+                                  <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {sendingNoticeKey ===
+                                    `${order.id}:chegou_coleta`
+                                      ? 'Enviando...'
+                                      : QUICK_NOTICE_META.chegou_coleta
+                                          .courierButtonLabel}
+                                  </span>
+                                </button>
+
+                                <a
+                                  href={whatsappHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-600 bg-green-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-green-700"
+                                >
+                                  <MessageCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span>WhatsApp (Lojista)</span>
+                                </a>
+                              </div>
+                            </div>
+                          ) : !allStopsDelivered && nextPendingStop ? (
+                            <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 space-y-3">
+                              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                                <div className="space-y-0.5">
+                                  <p className="text-xs font-bold text-emerald-950">
+                                    Pedido retirado
+                                    {order.collectedAt
+                                      ? ` às ${formatShortTimeBR(order.collectedAt)}`
+                                      : ''}{' '}
+                                    · Próxima entrega:{' '}
+                                    {order.stops.length > 1
+                                      ? `Parada #${nextPendingStop.sequence}`
+                                      : nextPendingStop.neighborhood}
+                                  </p>
+                                  <p className="text-[11px] text-emerald-900">
+                                    {nextPendingStop.address}
+                                    {nextPendingStop.expectedRecipient
+                                      ? ` · Recebedor: ${nextPendingStop.expectedRecipient}`
+                                      : ''}
+                                  </p>
+                                </div>
+
+                                {confirmingStopId !== nextPendingStop.id && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleOpenConfirmForm(nextPendingStop.id)
+                                    }
+                                    className="min-h-[48px] w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap shrink-0"
+                                  >
+                                    <UserCheck className="h-4 w-4" aria-hidden="true" />
+                                    <span>Confirmar Entrega + Foto</span>
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                <button
+                                  type="button"
+                                  disabled={
+                                    sendingNoticeKey ===
+                                    `${order.id}:chegando_entrega`
+                                  }
+                                  onClick={() =>
+                                    void triggerQuickNotice('chegando_entrega')
+                                  }
+                                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-600 bg-blue-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
+                                >
+                                  <BellRing className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {sendingNoticeKey ===
+                                    `${order.id}:chegando_entrega`
+                                      ? 'Enviando...'
+                                      : QUICK_NOTICE_META.chegando_entrega
+                                          .courierButtonLabel}
+                                  </span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  disabled={
+                                    sendingNoticeKey ===
+                                    `${order.id}:chegou_entrega`
+                                  }
+                                  onClick={() =>
+                                    void triggerQuickNotice('chegou_entrega')
+                                  }
+                                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-600 bg-emerald-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
+                                >
+                                  <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span>
+                                    {sendingNoticeKey ===
+                                    `${order.id}:chegou_entrega`
+                                      ? 'Enviando...'
+                                      : QUICK_NOTICE_META.chegou_entrega
+                                          .courierButtonLabel}
+                                  </span>
+                                </button>
+
+                                <a
+                                  href={whatsappHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-600 bg-green-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-green-700"
+                                >
+                                  <MessageCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span>WhatsApp (Destinatário)</span>
+                                </a>
+                              </div>
+
+                              {/* Inline Stop Proof Confirmation Form */}
+                              {confirmingStopId === nextPendingStop.id && (
+                                <div className="rounded-xl border border-emerald-300 bg-white p-3.5 space-y-3">
+                                  <div>
+                                    <label
+                                      htmlFor={`receiver-input-${nextPendingStop.id}`}
+                                      className="block text-xs font-semibold text-zinc-800 mb-1.5"
+                                    >
+                                      Quem recebeu esta entrega?
+                                    </label>
+                                    <input
+                                      id={`receiver-input-${nextPendingStop.id}`}
+                                      type="text"
+                                      autoFocus
+                                      value={receiverInputs[nextPendingStop.id] || ''}
+                                      onChange={(e) =>
+                                        setReceiverInputs((prev) => ({
+                                          ...prev,
+                                          [nextPendingStop.id]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="Ex: Marcos / Portaria"
+                                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+                                    />
+                                    {nextPendingStop.expectedRecipient && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setReceiverInputs((prev) => ({
+                                            ...prev,
+                                            [nextPendingStop.id]:
+                                              nextPendingStop.expectedRecipient || '',
+                                          }))
+                                        }
+                                        className="mt-1.5 text-xs font-medium text-emerald-700 hover:underline"
+                                      >
+                                        Usar recebedor previsto:{' '}
+                                        {nextPendingStop.expectedRecipient}
+                                      </button>
                                     )}
-                                    {stop.delivered && stop.receiverName && (
-                                      <div className="pt-1 space-y-1.5">
-                                        <p className="text-xs font-semibold text-emerald-800">
-                                          Entregue para {stop.receiverName}
+                                  </div>
+
+                                  <div className="space-y-2 border-t border-zinc-100 pt-2.5">
+                                    <span className="block text-xs font-semibold text-zinc-800">
+                                      Foto do Comprovante (câmera ou arquivo)
+                                    </span>
+
+                                    <div className="flex flex-wrap items-center gap-3">
+                                      <label
+                                        htmlFor={`photo-input-${nextPendingStop.id}`}
+                                        className="min-h-[44px] inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-300 bg-zinc-50 px-3.5 py-2 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-100"
+                                      >
+                                        <Camera
+                                          className="h-4 w-4 text-emerald-600"
+                                          aria-hidden="true"
+                                        />
+                                        <span>
+                                          {compressingStopId === nextPendingStop.id
+                                            ? 'Comprimindo foto...'
+                                            : photoInputs[nextPendingStop.id]
+                                            ? 'Trocar Foto'
+                                            : 'Tirar ou Anexar Foto'}
+                                        </span>
+                                        <input
+                                          id={`photo-input-${nextPendingStop.id}`}
+                                          type="file"
+                                          accept="image/*"
+                                          capture="environment"
+                                          className="sr-only"
+                                          onChange={(e) => {
+                                            const file = e.target.files?.[0];
+                                            void handlePhotoSelected(
+                                              nextPendingStop.id,
+                                              file
+                                            );
+                                            e.target.value = '';
+                                          }}
+                                        />
+                                      </label>
+
+                                      {photoInputs[nextPendingStop.id] && (
+                                        <div className="flex items-center gap-2">
+                                          <img
+                                            src={photoInputs[nextPendingStop.id]}
+                                            alt="Prévia do comprovante"
+                                            className="h-12 w-16 rounded-md border border-zinc-300 object-cover"
+                                          />
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleRemovePhoto(nextPendingStop.id)
+                                            }
+                                            className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-red-600 hover:bg-red-50"
+                                          >
+                                            <Trash2
+                                              className="h-3.5 w-3.5"
+                                              aria-hidden="true"
+                                            />
+                                            <span>Remover</span>
+                                          </button>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {stopErrors[nextPendingStop.id] && (
+                                    <p className="text-xs text-red-600 font-medium">
+                                      {stopErrors[nextPendingStop.id]}
+                                    </p>
+                                  )}
+
+                                  <div className="flex items-center gap-2 pt-1">
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        compressingStopId === nextPendingStop.id
+                                      }
+                                      onClick={() =>
+                                        void handleStopConfirmSubmit(
+                                          order.id,
+                                          nextPendingStop.id
+                                        )
+                                      }
+                                      className="min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+                                    >
+                                      Salvar Confirmação
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmingStopId(null)}
+                                      className="min-h-[44px] rounded-xl border border-zinc-200 bg-white px-4 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-50 whitespace-nowrap"
+                                    >
+                                      Cancelar
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-emerald-300 bg-emerald-50 p-3.5">
+                              <p className="text-xs font-semibold text-emerald-900">
+                                Todas as {order.stops.length} paradas concluídas! Conclua a corrida para abrir o acerto via Pix.
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setSettlementModalOrderId(order.id)}
+                                className="min-h-[48px] w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-700 whitespace-nowrap shrink-0"
+                              >
+                                <Flag className="h-4 w-4" aria-hidden="true" />
+                                <span>Concluir Entrega</span>
+                              </button>
+                            </div>
+                          )}
+
+                          {/* Expandable Secondary Details: Map, GPS Buttons, Full Stops, Pickup Codes & Pix Preview */}
+                          {isDetailsExpanded && (
+                            <div className="space-y-4 border-t border-zinc-200 pt-4">
+                              <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                                <div className="flex items-center gap-2.5">
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-zinc-950 px-2.5 py-1 font-mono text-sm font-black text-white">
+                                    <Hash className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                                    <span>{order.code.replace(/^#/, '')}</span>
+                                  </span>
+                                  <span className="text-xs font-semibold text-amber-950">
+                                    Código de Retirada · {order.merchantName}
+                                  </span>
+                                </div>
+                                {order.type === 'rota' && order.stops.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {order.stops.map((stop) => (
+                                      <span
+                                        key={stop.id}
+                                        className="rounded border border-amber-300 bg-white px-2 py-0.5 font-mono text-[11px] font-bold text-zinc-900"
+                                      >
+                                        #{stop.sequence}:{' '}
+                                        {stop.pickupCode || formatPickupCode(stop.id)}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
+                                <div className="lg:col-span-6 space-y-3">
+                                  <PortoAlegreMap
+                                    pickup={{
+                                      label: order.merchantName,
+                                      address: order.pickupAddress,
+                                      neighborhood: order.pickupNeighborhood,
+                                      lat: order.pickupLat,
+                                      lng: order.pickupLng,
+                                    }}
+                                    stops={order.stops}
+                                    orderCode={order.code}
+                                    heightClass="h-[240px]"
+                                    title={`Rota ${order.code}`}
+                                  />
+
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    <a
+                                      href={googleMapsNavUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-600 bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                                    >
+                                      <MapPin className="h-4 w-4 shrink-0" aria-hidden="true" />
+                                      <span>Google Maps</span>
+                                      <ExternalLink className="h-3 w-3 opacity-85" aria-hidden="true" />
+                                    </a>
+                                    <a
+                                      href={wazeNavUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-sky-600 bg-sky-600 px-3 py-2 text-xs font-bold text-white hover:bg-sky-700"
+                                    >
+                                      <Navigation className="h-4 w-4 shrink-0" aria-hidden="true" />
+                                      <span>Waze</span>
+                                      <ExternalLink className="h-3 w-3 opacity-85" aria-hidden="true" />
+                                    </a>
+                                  </div>
+                                </div>
+
+                                <div className="lg:col-span-6 space-y-2.5">
+                                  {order.stops.map((stop) => (
+                                    <div
+                                      key={stop.id}
+                                      className={`rounded-xl border p-3 text-xs space-y-1.5 ${
+                                        stop.delivered
+                                          ? 'border-emerald-200 bg-emerald-50/40'
+                                          : 'border-zinc-200 bg-zinc-50/70'
+                                      }`}
+                                    >
+                                      <div className="flex items-start justify-between gap-2">
+                                        <span className="font-semibold text-zinc-900">
+                                          #{stop.sequence} · {stop.address} ({stop.neighborhood})
+                                        </span>
+                                        <span
+                                          className={`font-semibold shrink-0 ${
+                                            stop.delivered
+                                              ? 'text-emerald-700'
+                                              : 'text-amber-700'
+                                          }`}
+                                        >
+                                          {stop.delivered ? 'Entregue' : 'Pendente'}
+                                        </span>
+                                      </div>
+                                      {stop.expectedRecipient && (
+                                        <p className="text-zinc-500">
+                                          Recebedor: {stop.expectedRecipient}
+                                          {stop.recipientNote
+                                            ? ` · ${stop.recipientNote}`
+                                            : ''}
+                                        </p>
+                                      )}
+                                      {stop.delivered && stop.receiverName && (
+                                        <p className="text-emerald-700 font-semibold">
+                                          Recebido por {stop.receiverName}
                                           {stop.deliveredAt
                                             ? ` · ${formatDateTimeBR(stop.deliveredAt)}`
                                             : ''}
                                         </p>
-                                        {stop.proofPhotoDataUrl && (
-                                          <div className="flex items-center gap-2">
-                                            <img
-                                              src={stop.proofPhotoDataUrl}
-                                              alt={`Comprovante parada ${stop.sequence}`}
-                                              className="h-12 w-16 rounded border border-emerald-200 object-cover"
-                                            />
-                                            <span className="text-[11px] text-emerald-700 font-medium">
-                                              Foto comprovante salva
-                                            </span>
-                                          </div>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-
-                                  {stop.delivered ? (
-                                    <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 whitespace-nowrap shrink-0">
-                                      <CheckCircle2
-                                        className="h-3.5 w-3.5 text-emerald-600"
-                                        aria-hidden="true"
-                                      />
-                                      <span>Entregue</span>
-                                    </span>
-                                  ) : (
-                                    <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 whitespace-nowrap shrink-0">
-                                      <Clock
-                                        className="h-3.5 w-3.5 text-amber-600"
-                                        aria-hidden="true"
-                                      />
-                                      <span>Pendente</span>
-                                    </span>
-                                  )}
-                                </div>
-
-                                <div className="flex flex-wrap items-center gap-2.5 pt-1">
-                                  <a
-                                    href={gpsUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-100 whitespace-nowrap"
-                                  >
-                                    <Navigation
-                                      className="h-4 w-4 text-emerald-600"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Abrir no GPS / Maps</span>
-                                    <ExternalLink
-                                      className="h-3 w-3 text-zinc-400"
-                                      aria-hidden="true"
-                                    />
-                                  </a>
-
-                                  {!stop.delivered && !isConfirming && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenConfirmForm(stop.id)}
-                                      className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap"
-                                    >
-                                      <UserCheck
-                                        className="h-4 w-4"
-                                        aria-hidden="true"
-                                      />
-                                      <span>Confirmar Entrega + Foto</span>
-                                    </button>
-                                  )}
-                                </div>
-
-                                {!stop.delivered && isConfirming && (
-                                  <div className="rounded-xl border border-emerald-200 bg-white p-3.5 space-y-3">
-                                    <div>
-                                      <label
-                                        htmlFor={`receiver-input-${stop.id}`}
-                                        className="block text-xs font-semibold text-zinc-800 mb-1.5"
-                                      >
-                                        Quem recebeu esta entrega?
-                                      </label>
-                                      <input
-                                        id={`receiver-input-${stop.id}`}
-                                        type="text"
-                                        autoFocus
-                                        value={receiverInputs[stop.id] || ''}
-                                        onChange={(e) =>
-                                          setReceiverInputs((prev) => ({
-                                            ...prev,
-                                            [stop.id]: e.target.value,
-                                          }))
-                                        }
-                                        placeholder="Ex: Marcos / Portaria"
-                                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
-                                      />
-                                      {stop.expectedRecipient && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setReceiverInputs((prev) => ({
-                                              ...prev,
-                                              [stop.id]:
-                                                stop.expectedRecipient || '',
-                                            }))
-                                          }
-                                          className="mt-1.5 text-xs font-medium text-emerald-700 hover:underline"
-                                        >
-                                          Usar recebedor previsto:{' '}
-                                          {stop.expectedRecipient}
-                                        </button>
                                       )}
                                     </div>
+                                  ))}
 
-                                    <div className="space-y-2 border-t border-zinc-100 pt-2.5">
-                                      <span className="block text-xs font-semibold text-zinc-800">
-                                        Foto do Comprovante (câmera ou arquivo)
+                                  {/* Prévia opcional do QR Code Pix */}
+                                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-xs font-bold text-zinc-900">
+                                        Pix ({order.code}) · {formatBRL(settlement.netPayout)}
                                       </span>
-
-                                      <div className="flex flex-wrap items-center gap-3">
-                                        <label
-                                          htmlFor={`photo-input-${stop.id}`}
-                                          className="min-h-[44px] inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-300 bg-zinc-50 px-3.5 py-2 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-100"
-                                        >
-                                          <Camera
-                                            className="h-4 w-4 text-emerald-600"
-                                            aria-hidden="true"
-                                          />
-                                          <span>
-                                            {isCompressing
-                                              ? 'Comprimindo foto...'
-                                              : attachedPhoto
-                                              ? 'Trocar Foto'
-                                              : 'Tirar ou Anexar Foto'}
-                                          </span>
-                                          <input
-                                            id={`photo-input-${stop.id}`}
-                                            type="file"
-                                            accept="image/*"
-                                            capture="environment"
-                                            className="sr-only"
-                                            onChange={(e) => {
-                                              const file = e.target.files?.[0];
-                                              void handlePhotoSelected(stop.id, file);
-                                              e.target.value = '';
-                                            }}
-                                          />
-                                        </label>
-
-                                        {attachedPhoto && (
-                                          <div className="flex items-center gap-2">
-                                            <img
-                                              src={attachedPhoto}
-                                              alt="Prévia do comprovante"
-                                              className="h-12 w-16 rounded-md border border-zinc-300 object-cover"
-                                            />
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                handleRemovePhoto(stop.id)
-                                              }
-                                              className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-red-600 hover:bg-red-50"
-                                            >
-                                              <Trash2
-                                                className="h-3.5 w-3.5"
-                                                aria-hidden="true"
-                                              />
-                                              <span>Remover</span>
-                                            </button>
-                                          </div>
-                                        )}
-                                      </div>
-                                    </div>
-
-                                    {stopErrors[stop.id] && (
-                                      <p className="text-xs text-red-600 font-medium">
-                                        {stopErrors[stop.id]}
-                                      </p>
-                                    )}
-
-                                    <div className="flex items-center gap-2 pt-1">
                                       <button
                                         type="button"
-                                        disabled={isCompressing}
                                         onClick={() =>
-                                          void handleStopConfirmSubmit(
-                                            order.id,
-                                            stop.id
-                                          )
+                                          setOpenPixQrOrderIds((prev) => ({
+                                            ...prev,
+                                            [order.id]: !prev[order.id],
+                                          }))
                                         }
-                                        className="min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
+                                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50"
                                       >
-                                        Salvar Confirmação
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setConfirmingStopId(null)}
-                                        className="min-h-[44px] rounded-xl border border-zinc-200 bg-white px-4 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-50 whitespace-nowrap"
-                                      >
-                                        Cancelar
+                                        <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                                        <span>
+                                          {openPixQrOrderIds[order.id]
+                                            ? 'Ocultar QR Code'
+                                            : 'QR Code Pix'}
+                                        </span>
                                       </button>
                                     </div>
+                                    {openPixQrOrderIds[order.id] && (
+                                      <PixQrCodeSettlement
+                                        orderCode={order.code}
+                                        amount={
+                                          order.paymentMethod === 'pix_plataforma'
+                                            ? order.grossTotal
+                                            : settlement.netPayout
+                                        }
+                                        recipientName={
+                                          order.paymentMethod === 'pix_plataforma'
+                                            ? 'RotaJusta Porto Alegre'
+                                            : activeCourier.name
+                                        }
+                                        pixKey={
+                                          order.paymentMethod === 'pix_plataforma'
+                                            ? platformPixKey
+                                            : activeCourier.pixKey
+                                        }
+                                        paymentStatus={order.paymentStatus}
+                                        viewerRole="courier"
+                                      />
+                                    )}
                                   </div>
-                                )}
+                                </div>
                               </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {/* Prévia opcional do QR Code Pix vinculado ao código #RS-XXXX */}
-                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 space-y-3">
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <QrCode
-                              className="h-4 w-4 text-emerald-700 shrink-0"
-                              aria-hidden="true"
-                            />
-                            <span className="text-xs font-bold text-zinc-900">
-                              Acerto via QR Code Pix ({order.code}) ·{' '}
-                              {formatBRL(settlement.netPayout)}
-                            </span>
-                            <PaymentStatusBadge status={order.paymentStatus} compact />
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setOpenPixQrOrderIds((prev) => ({
-                                  ...prev,
-                                  [order.id]: !prev[order.id],
-                                }))
-                              }
-                              className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 whitespace-nowrap"
-                            >
-                              <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>
-                                {openPixQrOrderIds[order.id]
-                                  ? 'Ocultar Prévia Pix'
-                                  : 'Prévia QR Code Pix'}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {openPixQrOrderIds[order.id] && (
-                          <PixQrCodeSettlement
-                            orderCode={order.code}
-                            amount={
-                              order.paymentMethod === 'pix_plataforma'
-                                ? order.grossTotal
-                                : settlement.netPayout
-                            }
-                            recipientName={
-                              order.paymentMethod === 'pix_plataforma'
-                                ? 'RotaJusta Porto Alegre'
-                                : activeCourier.name
-                            }
-                            pixKey={
-                              order.paymentMethod === 'pix_plataforma'
-                                ? platformPixKey
-                                : activeCourier.pixKey
-                            }
-                            paymentStatus={order.paymentStatus}
-                            viewerRole="courier"
-                          />
-                        )}
-                      </div>
-
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-t border-zinc-100 pt-4">
-                        <p className="text-xs text-zinc-600">
-                          {allStopsDelivered ? (
-                            <span className="font-semibold text-emerald-800">
-                              Todas as {order.stops.length} paradas concluídas!
-                              Clique em &ldquo;Concluir Entrega&rdquo; para abrir o
-                              acerto via QR Code Pix.
-                            </span>
-                          ) : (
-                            <span>
-                              Conclua todas as paradas ({deliveredCount}/
-                              {order.stops.length}) para liberar o acerto e a
-                              conclusão da entrega.
-                            </span>
+                            </div>
                           )}
-                        </p>
-
-                        <button
-                          type="button"
-                          disabled={!allStopsDelivered}
-                          onClick={() => setSettlementModalOrderId(order.id)}
-                          className={`min-h-[48px] w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-5 py-3 text-sm font-bold transition-colors whitespace-nowrap shrink-0 ${
-                            allStopsDelivered
-                              ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                              : 'cursor-not-allowed border border-zinc-200 bg-zinc-100 text-zinc-400'
-                          }`}
-                        >
-                          <Flag className="h-4 w-4" aria-hidden="true" />
-                          <span>Concluir Entrega</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
 
           {/* Available Compatible Offers List (STRICTLY HIDDEN WHEN OFFLINE) */}
           {!activeCourier.isOnline ? (
@@ -2048,6 +1897,8 @@ export function CourierBoard({
                 </div>
               )}
             </section>
+          )}
+            </>
           )}
         </div>
       )}

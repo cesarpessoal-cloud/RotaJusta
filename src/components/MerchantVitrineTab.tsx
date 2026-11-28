@@ -27,12 +27,15 @@ import {
   parseFullAddressLine,
   StructuredAddressValue,
 } from '../utils/addressLookup';
+import { BUSINESS_SEGMENT_PRESETS } from '../utils/businessSegments';
 import { compressImageToJpeg } from '../utils/imageCompression';
 import { formatBRL } from '../utils/pricing';
 import { buildWhatsAppUrl } from '../utils/quickNotice';
 import {
   buildStorefrontUrl,
+  canAccessMerchantStorefront,
   formatShortVehicleLabel,
+  isPendingPjMerchant,
   isSafeImageUrl,
   STOREFRONT_VEHICLE_OPTIONS,
 } from '../utils/storefront';
@@ -117,6 +120,19 @@ export function MerchantVitrineTab({
     existingStorefront?.products || []
   );
 
+  // Product Form State
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
+  const [productName, setProductName] = useState('');
+  const [productCategory, setProductCategory] = useState(
+    () => merchant.businessSegment || ''
+  );
+  const [productDesc, setProductDesc] = useState('');
+  const [productPriceStr, setProductPriceStr] = useState('');
+  const [productImageUrl, setProductImageUrl] = useState('');
+  const [productVehicle, setProductVehicle] = useState<VehicleType>('Moto');
+  const [productActive, setProductActive] = useState<boolean>(true);
+  const [isCompressingImg, setIsCompressingImg] = useState(false);
+
   useEffect(() => {
     const sf = merchant.storefront;
     setStoreName(
@@ -135,27 +151,22 @@ export function MerchantVitrineTab({
       lng: sf?.storeLng,
     });
     setProducts(sf?.products || []);
+    setProductCategory((prev) =>
+      editingProductId ? prev : merchant.businessSegment || prev || ''
+    );
   }, [
     merchant.id,
     merchant.name,
     merchant.businessName,
+    merchant.businessSegment,
     merchant.pixKey,
     merchant.address,
     merchant.neighborhood,
     merchant.storefront,
+    editingProductId,
   ]);
 
-  // Product Form State
-  const [editingProductId, setEditingProductId] = useState<string | null>(null);
-  const [productName, setProductName] = useState('');
-  const [productDesc, setProductDesc] = useState('');
-  const [productPriceStr, setProductPriceStr] = useState('');
-  const [productImageUrl, setProductImageUrl] = useState('');
-  const [productVehicle, setProductVehicle] = useState<VehicleType>('Moto');
-  const [productActive, setProductActive] = useState<boolean>(true);
-  const [isCompressingImg, setIsCompressingImg] = useState(false);
-
-  const [isProductFormOpen, setIsProductFormOpen] = useState(true);
+  const [isProductFormOpen, setIsProductFormOpen] = useState(false);
   const formSectionRef = useRef<HTMLElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -200,8 +211,12 @@ export function MerchantVitrineTab({
     };
   };
 
+  const hasVitrineAccess = canAccessMerchantStorefront(merchant);
+  const pendingPj = isPendingPjMerchant(merchant);
+
   const handleSaveStoreSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasVitrineAccess) return;
     setFeedbackMsg(null);
     if (!storeName.trim()) {
       setFeedbackMsg({
@@ -246,6 +261,7 @@ export function MerchantVitrineTab({
   const resetProductForm = () => {
     setEditingProductId(null);
     setProductName('');
+    setProductCategory(merchant.businessSegment || '');
     setProductDesc('');
     setProductPriceStr('');
     setProductImageUrl('');
@@ -275,6 +291,7 @@ export function MerchantVitrineTab({
 
   const handleProductSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasVitrineAccess) return;
     setFeedbackMsg(null);
 
     const trimmedName = productName.trim();
@@ -300,6 +317,9 @@ export function MerchantVitrineTab({
       ? products.find((p) => p.id === editingProductId)
       : undefined;
 
+    const resolvedCategory =
+      productCategory.trim() || merchant.businessSegment?.trim() || undefined;
+
     const targetProduct: StoreProduct = existingTarget
       ? {
           ...existingTarget,
@@ -308,6 +328,7 @@ export function MerchantVitrineTab({
           description: productDesc.trim(),
           price: parsedPrice,
           imageUrl: productImageUrl.trim() || undefined,
+          category: resolvedCategory,
           recommendedVehicle: productVehicle,
           active: productActive,
           updatedAt: nowIso,
@@ -319,6 +340,7 @@ export function MerchantVitrineTab({
           description: productDesc.trim(),
           price: parsedPrice,
           imageUrl: productImageUrl.trim() || undefined,
+          category: resolvedCategory,
           recommendedVehicle: productVehicle,
           active: productActive,
           createdAt: nowIso,
@@ -350,6 +372,7 @@ export function MerchantVitrineTab({
         : [savedProduct, ...products];
       setProducts(nextProducts);
       resetProductForm();
+      setIsProductFormOpen(false);
       setFeedbackMsg({
         type: 'ok',
         text: editingProductId
@@ -368,6 +391,7 @@ export function MerchantVitrineTab({
   };
 
   const handleToggleProductActive = async (productId: string) => {
+    if (!hasVitrineAccess) return;
     setFeedbackMsg(null);
     const currentProduct = products.find((p) => p.id === productId);
     if (!currentProduct) return;
@@ -401,6 +425,7 @@ export function MerchantVitrineTab({
   };
 
   const handleDeleteProduct = async (productId: string) => {
+    if (!hasVitrineAccess) return;
     setFeedbackMsg(null);
     const nextProducts = products.filter((p) => p.id !== productId);
     try {
@@ -430,6 +455,7 @@ export function MerchantVitrineTab({
   const handleStartEdit = (product: StoreProduct) => {
     setEditingProductId(product.id);
     setProductName(product.name);
+    setProductCategory(product.category || merchant.businessSegment || '');
     setProductDesc(product.description);
     setProductPriceStr(product.price.toFixed(2).replace('.', ','));
     setProductImageUrl(product.imageUrl || '');
@@ -475,6 +501,23 @@ export function MerchantVitrineTab({
     }* no RotaJusta e peça com entrega calculada na hora para Porto Alegre:\n${publicStoreUrl}`,
   });
 
+  if (!hasVitrineAccess) {
+    return (
+      <section className="rounded-2xl border border-amber-300 bg-amber-50 p-6 space-y-2">
+        <h2 className="font-display text-base font-bold text-amber-950">
+          {pendingPj
+            ? 'Cadastro PJ/CNPJ aguardando aprovação'
+            : 'Catálogo e Vitrine exclusivos para Pessoa Jurídica (PJ)'}
+        </h2>
+        <p className="text-xs sm:text-sm text-amber-900 leading-relaxed">
+          {pendingPj
+            ? 'Sua vitrine/loja, o cadastro de produtos e o link público serão liberados assim que o cadastro PJ/CNPJ for aprovado pela administração.'
+            : 'Contas Pessoa Física (PF) têm acesso apenas à solicitação de entregas e compras nas lojas parceiras.'}
+        </p>
+      </section>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Barra de Ações em Destaque logo no Topo da Tela */}
@@ -485,7 +528,7 @@ export function MerchantVitrineTab({
           </div>
           <div className="space-y-0.5">
             <h2 className="font-display text-lg font-bold text-zinc-950">
-              Minha Vitrine / Catálogo de Produtos
+              Catálogo da Loja
             </h2>
             <p className="text-xs text-zinc-600">
               <strong className="font-mono font-bold text-zinc-900 tabular-nums">
@@ -514,12 +557,12 @@ export function MerchantVitrineTab({
             {copiedLink ? (
               <>
                 <Check className="h-4 w-4 text-emerald-600" aria-hidden="true" />
-                <span>Link da Vitrine Copiado!</span>
+                <span>Link Copiado!</span>
               </>
             ) : (
               <>
                 <Copy className="h-4 w-4" aria-hidden="true" />
-                <span>Copiar Link Público da Vitrine</span>
+                <span>Copiar Link Público</span>
               </>
             )}
           </button>
@@ -631,22 +674,53 @@ export function MerchantVitrineTab({
                 </div>
               </div>
 
-              <div>
-                <label
-                  htmlFor="prod-desc"
-                  className="block text-xs font-semibold text-zinc-700 mb-1"
-                >
-                  Descrição Curta
-                </label>
-                <input
-                  id="prod-desc"
-                  type="text"
-                  maxLength={140}
-                  value={productDesc}
-                  onChange={(e) => setProductDesc(e.target.value)}
-                  placeholder="Ex: Pacote 250g torra média + 2 croissants amanteigados frescos"
-                  className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 focus:border-emerald-600 focus:outline-none"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                <div className="sm:col-span-7">
+                  <label
+                    htmlFor="prod-desc"
+                    className="block text-xs font-semibold text-zinc-700 mb-1"
+                  >
+                    Descrição Curta
+                  </label>
+                  <input
+                    id="prod-desc"
+                    type="text"
+                    maxLength={140}
+                    value={productDesc}
+                    onChange={(e) => setProductDesc(e.target.value)}
+                    placeholder="Ex: Pacote 250g torra média + 2 croissants frescos"
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+
+                <div className="sm:col-span-5">
+                  <label
+                    htmlFor="prod-category"
+                    className="block text-xs font-semibold text-zinc-700 mb-1"
+                  >
+                    Categoria / Segmento
+                  </label>
+                  <input
+                    id="prod-category"
+                    type="text"
+                    list="vitrine-category-suggestions"
+                    maxLength={60}
+                    value={productCategory}
+                    onChange={(e) => setProductCategory(e.target.value)}
+                    placeholder={
+                      merchant.businessSegment || 'Ex: Ferragem e Construção'
+                    }
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 focus:border-emerald-600 focus:outline-none"
+                  />
+                  <datalist id="vitrine-category-suggestions">
+                    {merchant.businessSegment && (
+                      <option value={merchant.businessSegment} />
+                    )}
+                    {BUSINESS_SEGMENT_PRESETS.map((seg) => (
+                      <option key={seg} value={seg} />
+                    ))}
+                  </datalist>
+                </div>
               </div>
 
               <div className="space-y-1.5">
@@ -803,8 +877,8 @@ export function MerchantVitrineTab({
               Sua vitrine ainda não tem produtos cadastrados
             </p>
             <p className="text-xs text-zinc-500 max-w-md mx-auto">
-              Use o formulário acima para adicionar seus primeiros itens com foto,
-              preço e categoria de veículo recomendada.
+              Clique em &ldquo;+ Cadastrar Novo Produto&rdquo; acima para adicionar
+              seus primeiros itens com foto, preço e categoria de veículo recomendada.
             </p>
           </div>
         ) : (
@@ -838,10 +912,18 @@ export function MerchantVitrineTab({
                   </div>
 
                   <div className="p-4 space-y-1.5">
-                    <div className="flex items-center gap-2 text-xs text-zinc-500">
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
                       <span>
                         Entrega: {formatShortVehicleLabel(product.recommendedVehicle)}
                       </span>
+                      {(product.category || merchant.businessSegment) && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-zinc-700 font-medium truncate">
+                            {product.category || merchant.businessSegment}
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span
                         className={

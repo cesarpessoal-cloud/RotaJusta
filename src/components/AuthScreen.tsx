@@ -23,6 +23,7 @@ import {
   UserPlus,
   Zap,
 } from 'lucide-react';
+import { BusinessSegmentField } from './BusinessSegmentField';
 import { CourierAvatar } from './CourierAvatar';
 import { FipeVehicleFields } from './FipeVehicleFields';
 import { LegalDocTab, LegalModal } from './LegalModal';
@@ -47,6 +48,10 @@ import {
   lookupCnpjBrasilApi,
   onlyDigits,
 } from '../utils/documentValidation';
+import {
+  OTHER_BUSINESS_SEGMENT_OPTION,
+  resolveFinalBusinessSegment,
+} from '../utils/businessSegments';
 import { isValidBrazilianPlate } from '../utils/courierIdentity';
 import { getFipeGroupForVehicleType } from '../utils/fipeApi';
 import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
@@ -121,6 +126,8 @@ export function AuthScreen({
   const lastLookedUpCnpjRef = useRef<string>('');
 
   const [regName, setRegName] = useState('');
+  const [regSegmentOption, setRegSegmentOption] = useState('');
+  const [regSegmentCustom, setRegSegmentCustom] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regPin, setRegPin] = useState('');
@@ -154,6 +161,8 @@ export function AuthScreen({
     setRegChoice(initialRegChoice);
     setRegDocument('');
     setCompanyLegalName('');
+    setRegSegmentOption('');
+    setRegSegmentCustom('');
     setCnpjLookupStatus(null);
     lastLookedUpCnpjRef.current = '';
     setRegError('');
@@ -232,7 +241,10 @@ export function AuthScreen({
         return;
       }
 
-      if (profile.approvalStatus === 'Aguardando Aprovação') {
+      if (
+        profile.approvalStatus === 'Aguardando Aprovação' &&
+        profile.role !== 'lojista'
+      ) {
         setPendingProfile(profile);
         return;
       }
@@ -342,6 +354,8 @@ export function AuthScreen({
     if (prevWasPj !== nextIsPj) {
       setRegDocument('');
       setCompanyLegalName('');
+      setRegSegmentOption('');
+      setRegSegmentCustom('');
       setCnpjLookupStatus(null);
       lastLookedUpCnpjRef.current = '';
     }
@@ -466,10 +480,41 @@ export function AuthScreen({
         }
       }
 
-      const finalDisplayName =
-        regName.trim() || verifiedLegalName || 'Empresa Parceira';
-      if (!finalDisplayName || !regPhone.trim()) {
-        setRegError('Preencha o nome da empresa/responsável e o telefone.');
+      const trimmedLegalName = (verifiedLegalName || companyLegalName).trim();
+      const trimmedStoreName = regName.trim();
+
+      if (!trimmedLegalName) {
+        setRegError(
+          'Informe a Razão Social da empresa para concluir o cadastro PJ.'
+        );
+        return;
+      }
+      if (!trimmedStoreName) {
+        setRegError(
+          'Informe o Nome da Loja / Nome Fantasia para concluir o cadastro PJ.'
+        );
+        return;
+      }
+      if (!regPhone.trim()) {
+        setRegError('Preencha o WhatsApp / Telefone de contato da loja.');
+        return;
+      }
+
+      const finalSegment = resolveFinalBusinessSegment(
+        regSegmentOption,
+        regSegmentCustom
+      );
+      if (!regSegmentOption) {
+        setRegError('Selecione o segmento do negócio da sua loja.');
+        return;
+      }
+      if (
+        regSegmentOption === OTHER_BUSINESS_SEGMENT_OPTION &&
+        !regSegmentCustom.trim()
+      ) {
+        setRegError(
+          'Informe o segmento do seu negócio no campo de texto obrigatório.'
+        );
         return;
       }
 
@@ -483,8 +528,9 @@ export function AuthScreen({
         const created = await insertProfileInSupabase({
           role: 'lojista',
           personType: 'PJ',
-          name: finalDisplayName,
-          companyLegalName: verifiedLegalName || finalDisplayName,
+          name: trimmedStoreName,
+          companyLegalName: trimmedLegalName,
+          businessSegment: finalSegment,
           email: cleanEmail,
           acceptsMarketing,
           phone: regPhone.trim(),
@@ -1128,23 +1174,51 @@ export function AuthScreen({
                 )}
               </div>
 
+              {regChoice === 'pj_lojista' && (
+                <div>
+                  <label
+                    htmlFor="reg-auth-legal-name"
+                    className="block text-xs font-semibold text-zinc-700 mb-1.5"
+                  >
+                    Razão Social <span className="text-red-600">*</span>
+                  </label>
+                  <input
+                    id="reg-auth-legal-name"
+                    type="text"
+                    required
+                    value={companyLegalName}
+                    onChange={(e) => {
+                      setCompanyLegalName(e.target.value);
+                      if (regError) setRegError('');
+                    }}
+                    placeholder="Ex: Café e Livraria do Centro Ltda"
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+              )}
+
               <div>
                 <label
                   htmlFor="reg-auth-name"
                   className="block text-xs font-semibold text-zinc-700 mb-1.5"
                 >
                   {regChoice === 'pj_lojista'
-                    ? 'Nome Fantasia / Loja'
-                    : 'Nome Completo'}
+                    ? 'Nome da Loja / Nome Fantasia'
+                    : 'Nome Completo'}{' '}
+                  <span className="text-red-600">*</span>
                 </label>
                 <input
                   id="reg-auth-name"
                   type="text"
+                  required
                   value={regName}
-                  onChange={(e) => setRegName(e.target.value)}
+                  onChange={(e) => {
+                    setRegName(e.target.value);
+                    if (regError) setRegError('');
+                  }}
                   placeholder={
                     regChoice === 'pj_lojista'
-                      ? 'Ex: Café & Livraria do Centro (preenchido pelo CNPJ)'
+                      ? 'Ex: Café & Livraria do Centro'
                       : regChoice === 'pf_solicitante'
                       ? 'Ex: Mariana Costa'
                       : 'Ex: João Carlos Silveira'
@@ -1152,6 +1226,23 @@ export function AuthScreen({
                   className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
                 />
               </div>
+
+              {regChoice === 'pj_lojista' && (
+                <BusinessSegmentField
+                  idPrefix="reg-auth"
+                  selectedOption={regSegmentOption}
+                  customText={regSegmentCustom}
+                  onChangeSelectedOption={(val) => {
+                    setRegSegmentOption(val);
+                    if (regError) setRegError('');
+                  }}
+                  onChangeCustomText={(val) => {
+                    setRegSegmentCustom(val);
+                    if (regError) setRegError('');
+                  }}
+                  required
+                />
+              )}
 
               <div>
                 <label

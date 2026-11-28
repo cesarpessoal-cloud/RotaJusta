@@ -3,9 +3,11 @@ import {
   CheckCircle2,
   Clock,
   Fuel,
+  PackageCheck,
   QrCode,
   ShieldAlert,
   Truck,
+  XCircle,
   Zap,
 } from 'lucide-react';
 import {
@@ -15,6 +17,7 @@ import {
   PropulsionType,
   VehicleType,
 } from '../types';
+import { formatShortTimeBR } from '../utils/quickNotice';
 import { hasCleanMobilityDiscount } from '../utils/pricing';
 
 export function FreightBadge({ compact = false }: { compact?: boolean }) {
@@ -91,7 +94,15 @@ export function PropulsionTag({
   );
 }
 
-export function OrderStatusBadge({ status }: { status: OrderStatus }) {
+export function OrderStatusBadge({
+  status,
+  timestamp,
+}: {
+  status: OrderStatus;
+  timestamp?: string;
+}) {
+  const shortTime = formatShortTimeBR(timestamp);
+
   if (status === 'Aguardando') {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 whitespace-nowrap shrink-0">
@@ -105,6 +116,29 @@ export function OrderStatusBadge({ status }: { status: OrderStatus }) {
       <span className="inline-flex items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-medium text-sky-800 whitespace-nowrap shrink-0">
         <Truck className="h-3.5 w-3.5 text-sky-600 shrink-0" aria-hidden="true" />
         <span>Em Rota</span>
+      </span>
+    );
+  }
+  if (status === 'Coletado / Retirado') {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-900 whitespace-nowrap shrink-0">
+        <PackageCheck className="h-3.5 w-3.5 text-indigo-600 shrink-0" aria-hidden="true" />
+        <span>
+          Coletado / Retirado
+          {shortTime ? (
+            <span className="ml-1 font-mono text-[11px] font-bold text-indigo-700 tabular-nums">
+              · {shortTime}
+            </span>
+          ) : null}
+        </span>
+      </span>
+    );
+  }
+  if (status === 'Cancelado') {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-800 whitespace-nowrap shrink-0">
+        <XCircle className="h-3.5 w-3.5 text-red-600 shrink-0" aria-hidden="true" />
+        <span>Cancelado</span>
       </span>
     );
   }

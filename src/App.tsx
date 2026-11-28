@@ -14,6 +14,10 @@ import { AdminPanel } from './components/AdminPanel';
 import { AuthScreen, AuthTab, RegProfileChoice } from './components/AuthScreen';
 import { CourierBoard } from './components/CourierBoard';
 import {
+  EcommerceCatalogPage,
+  EcommerceCatalogSelection,
+} from './components/EcommerceCatalogPage';
+import {
   AdminSupervisionView,
   Header,
   MerchantWorkspaceTab,
@@ -34,12 +38,14 @@ import {
   checkIfDatabaseIsEmpty,
   completeDeliveryInSupabase,
   confirmDeliveryStopInSupabase,
+  confirmOrderCollectedInSupabase,
   createDeliveryInSupabase,
   deleteStoreProductInSupabase,
   fetchAllDeliveries,
   fetchAllProfiles,
   fetchAllRatingsInSupabase,
   fetchApprovedCouriers,
+  fetchDeliveriesForMerchant,
   fetchDeliveryByIdWithStops,
   fetchOnlineCouriersCountInSupabase,
   fetchPlatformPixKey,
@@ -84,6 +90,7 @@ import {
   buildWhatsAppUrl,
   extractBrPhoneDigits,
   getQuickNoticeMessage,
+  isOrderAssignedActive,
   QUICK_NOTICE_META,
 } from './utils/quickNotice';
 import {
@@ -97,6 +104,7 @@ import {
   isOrderCompatibleWithVehicle,
   normalizeCourierVehicleCategory,
 } from './utils/vehicleCompatibility';
+import { canAccessMerchantStorefront } from './utils/storefront';
 
 function getInitialTrackingCodeFromUrl(): string {
   if (typeof window === 'undefined') return '';
@@ -110,17 +118,29 @@ function getInitialStorefrontIdFromUrl(): string {
   return (params.get('loja') || params.get('vitrine') || '').trim();
 }
 
+function getInitialEcommerceCatalogFlagFromUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.has('catalogo') || params.has('ofertas');
+}
+
 export default function App() {
   const initialTrackingCode = useMemo(() => getInitialTrackingCodeFromUrl(), []);
   const initialStorefrontId = useMemo(() => getInitialStorefrontIdFromUrl(), []);
+  const initialEcommerceFlag = useMemo(
+    () => getInitialEcommerceCatalogFlagFromUrl(),
+    []
+  );
   const [currentUser, setCurrentUser] = useState<Profile | null>(null);
   const [unauthView, setUnauthView] = useState<
-    'landing' | 'auth' | 'tracking' | 'storefront'
+    'landing' | 'auth' | 'tracking' | 'storefront' | 'ecommerce'
   >(() =>
     initialStorefrontId
       ? 'storefront'
       : initialTrackingCode
       ? 'tracking'
+      : initialEcommerceFlag
+      ? 'ecommerce'
       : 'landing'
   );
   const [trackingCodeQuery, setTrackingCodeQuery] =
@@ -129,6 +149,8 @@ export default function App() {
     useState<string>(initialStorefrontId);
   const [storefrontInitialProductId, setStorefrontInitialProductId] =
     useState<string | null>(null);
+  const [ecommerceInitialSelection, setEcommerceInitialSelection] =
+    useState<EcommerceCatalogSelection | null>(null);
   const [previewStorefrontMerchantId, setPreviewStorefrontMerchantId] =
     useState<string | null>(null);
   const [previewTrackingCode, setPreviewTrackingCode] =
@@ -263,6 +285,16 @@ export default function App() {
     }
   }, [activeSupervisedOrLoggedCourier?.id, activeSupervisedOrLoggedCourier?.isOnline]);
 
+  useEffect(() => {
+    if (
+      currentUser?.role === 'lojista' &&
+      !canAccessMerchantStorefront(currentUser) &&
+      merchantWorkspaceTab !== 'entregas'
+    ) {
+      setMerchantWorkspaceTab('entregas');
+    }
+  }, [currentUser, merchantWorkspaceTab]);
+
   const checkEmptyState = useCallback(async () => {
     if (!isSupabaseConfigured) {
       setDbError(
@@ -360,6 +392,14 @@ export default function App() {
               );
               if (!freshOrder) return;
 
+              const activeUser = currentUserRef.current;
+              if (
+                activeUser?.role === 'lojista' &&
+                freshOrder.merchantId !== activeUser.id
+              ) {
+                return;
+              }
+
               setOrders((prev) =>
                 prev.some((o) => o.id === freshOrder.id)
                   ? prev.map((o) => (o.id === freshOrder.id ? freshOrder : o))
@@ -380,7 +420,6 @@ export default function App() {
                 }
                 seenRealtimeOrderIdsRef.current.add(freshOrder.id);
 
-                const activeUser = currentUserRef.current;
                 if (!activeUser) return;
 
                 const supervisedCourier =
@@ -441,9 +480,17 @@ export default function App() {
               );
               if (!rawUpdated) return;
 
+              const activeUser = currentUserRef.current;
+              if (
+                activeUser?.role === 'lojista' &&
+                rawUpdated.merchantId !== activeUser.id
+              ) {
+                return;
+              }
+
               let updatedOrder = rawUpdated;
               if (
-                updatedOrder.status === 'Em Rota' &&
+                isOrderAssignedActive(updatedOrder.status) &&
                 !updatedOrder.merchantPhone &&
                 updatedOrder.merchantId
               ) {
@@ -494,12 +541,10 @@ export default function App() {
               }
 
               if (isNewQuickNotice && nextNotice) {
-                const activeUser = currentUserRef.current;
                 const isViewingMerchantWorkspace = Boolean(
                   activeUser &&
                     ((activeUser.role === 'lojista' &&
-                      (!updatedOrder.merchantId ||
-                        updatedOrder.merchantId === activeUser.id)) ||
+                      updatedOrder.merchantId === activeUser.id) ||
                       (activeUser.role === 'admin' &&
                         adminViewRef.current === 'lojista'))
                 );
@@ -694,8 +739,8 @@ export default function App() {
           setActiveCourierId((prev) =>
             couriers.some((c) => c.id === prev) ? prev : couriers[0]?.id || ''
           );
-          const approvedMerchants = allProfiles.filter(
-            (p) => p.role === 'lojista' && p.approvalStatus === 'Aprovado'
+          const approvedMerchants = allProfiles.filter((p) =>
+            canAccessMerchantStorefront(p)
           );
           setActiveMerchantId((prev) =>
             approvedMerchants.some((m) => m.id === prev)
@@ -703,17 +748,47 @@ export default function App() {
               : approvedMerchants[0]?.id || ''
           );
         } else if (user.role === 'lojista') {
-          const [directory, officialPix, allRatings] = await Promise.all([
-            fetchPublicProfilesDirectory(),
-            fetchPlatformPixKey(),
-            fetchAllRatingsInSupabase().catch(() => [] as Rating[]),
-          ]);
+          const [directory, officialPix, allRatings, merchantOrders] =
+            await Promise.all([
+              fetchPublicProfilesDirectory(),
+              fetchPlatformPixKey(),
+              fetchAllRatingsInSupabase().catch(() => [] as Rating[]),
+              fetchDeliveriesForMerchant(user.id),
+            ]);
           const couriers = directory.filter(
             (p) =>
               (p.role === 'entregador' || p.role === 'motorista') &&
               p.approvalStatus === 'Aprovado'
           );
-          const enriched = await fetchAllDeliveries(directory);
+          const profileMap = new Map(directory.map((p) => [p.id, p] as const));
+          const enriched = merchantOrders.map((ord) => {
+            const driver = ord.assignedCourierId
+              ? profileMap.get(ord.assignedCourierId)
+              : undefined;
+            return driver
+              ? {
+                  ...ord,
+                  assignedCourierAvatarUrl:
+                    ord.assignedCourierAvatarUrl || driver.avatarUrl,
+                  assignedCourierVehicleType:
+                    ord.assignedCourierVehicleType || driver.vehicleType,
+                  assignedCourierVehicleModel:
+                    ord.assignedCourierVehicleModel || driver.vehicleModel,
+                  assignedCourierVehicleColor:
+                    ord.assignedCourierVehicleColor || driver.vehicleColor,
+                  assignedCourierPlate:
+                    ord.assignedCourierPlate || driver.plate,
+                  assignedCourierPixKey:
+                    ord.assignedCourierPixKey || driver.pixKey,
+                  assignedCourierPropulsion:
+                    ord.assignedCourierPropulsion || driver.propulsion,
+                  assignedCourierRatingAvg:
+                    ord.assignedCourierRatingAvg ?? driver.ratingAvg,
+                  assignedCourierRatingCount:
+                    ord.assignedCourierRatingCount ?? driver.ratingCount,
+                }
+              : ord;
+          });
           setProfiles(directory);
           setApprovedCouriers(couriers);
           setOrders(enriched);
@@ -735,7 +810,7 @@ export default function App() {
             fetchWaitingDeliveries(mergedDirectory),
           ]);
           const activeMerchantIds = allDeliveries
-            .filter((o) => o.status === 'Em Rota' && o.merchantId)
+            .filter((o) => isOrderAssignedActive(o.status) && o.merchantId)
             .map((o) => o.merchantId);
           const phoneMap = await fetchProfilesPhonesByIds(activeMerchantIds);
           const enrichedDeliveries =
@@ -840,6 +915,8 @@ export default function App() {
   const handleOpenStorefront = (merchantId: string, productId?: string) => {
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
+      url.searchParams.delete('catalogo');
+      url.searchParams.delete('ofertas');
       url.searchParams.set('loja', merchantId);
       window.history.replaceState({}, '', url.toString());
     }
@@ -849,11 +926,58 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleOpenEcommerceCatalog = useCallback(
+    (initialSelection?: EcommerceCatalogSelection | null) => {
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('loja');
+        url.searchParams.delete('vitrine');
+        url.searchParams.delete('rastreio');
+        url.searchParams.delete('pedido');
+        url.searchParams.set('catalogo', '1');
+        window.history.replaceState({}, '', url.toString());
+      }
+      setEcommerceInitialSelection(initialSelection || null);
+      setUnauthView('ecommerce');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    []
+  );
+
+  const handleClearEcommerceInitialSelection = useCallback(() => {
+    setEcommerceInitialSelection(null);
+  }, []);
+
+  const handleBackToLandingFromEcommerce = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('catalogo');
+      url.searchParams.delete('ofertas');
+      window.history.replaceState({}, '', url.toString());
+    }
+    setEcommerceInitialSelection(null);
+    setUnauthView('landing');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const assertCanManageStorefrontProfile = (profileId: string) => {
+    const ownerProfile =
+      profiles.find((p) => p.id === profileId) ||
+      (currentUser?.id === profileId ? currentUser : undefined);
+    if (!canAccessMerchantStorefront(ownerProfile)) {
+      const msg =
+        'Acesso restrito: apenas contas Pessoa Jurídica (PJ) com CNPJ aprovado podem gerenciar vitrine ou produtos.';
+      showToast(msg);
+      throw new Error(msg);
+    }
+  };
+
   const handleSaveStorefront = async (params: {
     profileId: string;
     storefront: MerchantStorefrontConfig;
     storePixKey?: string;
   }): Promise<Profile> => {
+    assertCanManageStorefrontProfile(params.profileId);
     const updated = await saveMerchantStorefrontInSupabase(params);
     setProfiles((prev) =>
       prev.map((p) => (p.id === updated.id ? updated : p))
@@ -896,6 +1020,7 @@ export default function App() {
     storefrontMeta?: MerchantStorefrontConfig;
     storePixKey?: string;
   }): Promise<StoreProduct> => {
+    assertCanManageStorefrontProfile(params.profileId);
     if (params.storefrontMeta) {
       await saveMerchantStorefrontInSupabase({
         profileId: params.profileId,
@@ -925,6 +1050,7 @@ export default function App() {
     productId: string;
     isActive: boolean;
   }): Promise<StoreProduct> => {
+    assertCanManageStorefrontProfile(params.profileId);
     const updated = await toggleStoreProductActiveInSupabase(params);
     applyStoreProductsState(params.profileId, (prev) =>
       prev.map((p) => (p.id === updated.id ? updated : p))
@@ -941,6 +1067,7 @@ export default function App() {
     profileId: string;
     productId: string;
   }): Promise<void> => {
+    assertCanManageStorefrontProfile(params.profileId);
     await deleteStoreProductInSupabase(params);
     applyStoreProductsState(params.profileId, (prev) =>
       prev.filter((p) => p.id !== params.productId)
@@ -987,10 +1114,7 @@ export default function App() {
   };
 
   const merchants = useMemo(
-    () =>
-      profiles.filter(
-        (p) => p.role === 'lojista' && p.approvalStatus === 'Aprovado'
-      ),
+    () => profiles.filter((p) => canAccessMerchantStorefront(p)),
     [profiles]
   );
 
@@ -1088,10 +1212,20 @@ export default function App() {
     newOrder: Order
   ): Promise<{ order: Order | null; errorMessage?: string }> => {
     try {
-      const savedOrder = await createDeliveryInSupabase(newOrder);
-      const authorProfile = profiles.find((p) => p.id === savedOrder.merchantId) || currentUser;
+      const enforcedMerchantId =
+        currentUser?.role === 'lojista'
+          ? currentUser.id
+          : newOrder.merchantId || activeMerchantId || currentUser?.id || '';
+      const orderWithOwner: Order = {
+        ...newOrder,
+        merchantId: enforcedMerchantId,
+      };
+      const savedOrder = await createDeliveryInSupabase(orderWithOwner);
+      const authorProfile =
+        profiles.find((p) => p.id === savedOrder.merchantId) || currentUser;
       const enrichedOrder: Order = {
         ...savedOrder,
+        merchantId: savedOrder.merchantId || enforcedMerchantId,
         merchantRatingAvg:
           savedOrder.merchantRatingAvg ?? authorProfile?.ratingAvg ?? 0,
         merchantRatingCount:
@@ -1126,6 +1260,12 @@ export default function App() {
   ) => {
     const targetOrder = orders.find((o) => o.id === orderId);
     if (!targetOrder || targetOrder.status !== 'Aguardando') return;
+    if (
+      currentUser?.role === 'lojista' &&
+      targetOrder.merchantId !== currentUser.id
+    ) {
+      return;
+    }
     const knownProfiles = profiles.length > 0 ? profiles : approvedCouriers;
     try {
       const updatedOrder = await upgradeWaitingOrderVehicleInSupabase({
@@ -1277,6 +1417,48 @@ export default function App() {
         err instanceof Error
           ? err.message
           : 'Erro ao enviar aviso rápido no Supabase.';
+      showToast(`Erro Supabase: ${msg}`);
+    }
+  };
+
+  const handleConfirmOrderCollected = async (orderId: string) => {
+    const targetOrder = orders.find((o) => o.id === orderId);
+    if (!targetOrder) return;
+    if (
+      currentUser?.role === 'lojista' &&
+      targetOrder.merchantId !== currentUser.id
+    ) {
+      return;
+    }
+
+    try {
+      const updatedOrder = await confirmOrderCollectedInSupabase({
+        orderId,
+        profilesList:
+          profilesRef.current.length > 0
+            ? profilesRef.current
+            : approvedCouriersRef.current,
+      });
+
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...updatedOrder,
+                merchantPhone: updatedOrder.merchantPhone || o.merchantPhone,
+              }
+            : o
+        )
+      );
+
+      showToast(
+        `Pedido ${targetOrder.code} confirmado como Coletado / Retirado!`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Erro ao confirmar coleta no Supabase.';
       showToast(`Erro Supabase: ${msg}`);
     }
   };
@@ -1436,6 +1618,14 @@ export default function App() {
   };
 
   const handleConfirmMerchantPixPayment = async (orderId: string) => {
+    const targetOrder = orders.find((o) => o.id === orderId);
+    if (
+      currentUser?.role === 'lojista' &&
+      targetOrder &&
+      targetOrder.merchantId !== currentUser.id
+    ) {
+      return;
+    }
     const knownProfiles = profiles.length > 0 ? profiles : approvedCouriers;
     try {
       const updatedOrder = await updateDeliveryPaymentStatusInSupabase(
@@ -1704,6 +1894,16 @@ export default function App() {
             onBackToLanding={handleBackToLandingFromTracking}
             onOpenLogin={handleOpenLogin}
           />
+        ) : unauthView === 'ecommerce' ? (
+          <EcommerceCatalogPage
+            initialSelection={ecommerceInitialSelection}
+            onClearInitialSelection={handleClearEcommerceInitialSelection}
+            onBackToLanding={handleBackToLandingFromEcommerce}
+            onOpenLogin={handleOpenLogin}
+            onOpenRegister={handleOpenRegister}
+            onOpenTracking={handleOpenTracking}
+            onOpenStorefront={handleOpenStorefront}
+          />
         ) : unauthView === 'landing' ? (
           <LandingPage
             onlineCouriersCount={landingOnlineCouriersCount}
@@ -1716,6 +1916,7 @@ export default function App() {
             onOpenRegister={handleOpenRegister}
             onOpenTracking={handleOpenTracking}
             onOpenStorefront={handleOpenStorefront}
+            onOpenEcommerceCatalog={handleOpenEcommerceCatalog}
             onSeedTestData={handleSeedTestData}
           />
         ) : (
@@ -1786,11 +1987,16 @@ export default function App() {
             setPreviewTrackingCode(code);
           }}
           onOrderCreated={(createdOrder) => {
-            setOrders((prev) =>
-              prev.some((o) => o.id === createdOrder.id)
-                ? prev
-                : [createdOrder, ...prev]
-            );
+            if (
+              currentUser.role === 'admin' ||
+              createdOrder.merchantId === currentUser.id
+            ) {
+              setOrders((prev) =>
+                prev.some((o) => o.id === createdOrder.id)
+                  ? prev
+                  : [createdOrder, ...prev]
+              );
+            }
           }}
         />
         <OfflineIndicator />
@@ -1806,23 +2012,12 @@ export default function App() {
   const isCourierViewport =
     isApprovedCourier || (isAdmin && adminView === 'entregador');
 
-  const activeMerchantStoreProductsCount = useMemo(() => {
-    const target =
-      currentUser.role === 'lojista'
-        ? currentUser
-        : merchants.find((m) => m.id === activeMerchantId) || merchants[0];
-    return target?.storefront?.products.filter((p) => p.active).length || 0;
-  }, [currentUser, merchants, activeMerchantId]);
-
   return (
     <div className="min-h-screen flex flex-col bg-zinc-50 text-zinc-900">
       <Header
         currentUser={currentUser}
         adminView={adminView}
         onSelectAdminView={handleSelectAdminView}
-        merchantTab={merchantWorkspaceTab}
-        onSelectMerchantTab={setMerchantWorkspaceTab}
-        activeStoreProductsCount={activeMerchantStoreProductsCount}
         pendingApprovalsCount={pendingApprovalsCount}
         onOpenAccount={() => setIsAccountModalOpen(true)}
         onLogout={handleLogout}
@@ -1849,7 +2044,7 @@ export default function App() {
               phone: recipientPhone,
               message: buildMerchantShareWhatsAppMessage({
                 orderCode: alertOrder.code,
-                statusLabel: 'Em Rota',
+                statusLabel: alertOrder.status,
                 activeNotice: notice,
                 courierName: alertOrder.assignedCourierName,
                 vehicleSummary: formatVehicleModelAndColor(
@@ -2034,15 +2229,37 @@ export default function App() {
                 onSelectMerchant={setActiveMerchantId}
                 onCreateOrder={handleCreateOrder}
                 onConfirmPixPayment={handleConfirmMerchantPixPayment}
+                onConfirmOrderCollected={handleConfirmOrderCollected}
                 onUpgradeOrderVehicle={handleUpgradeWaitingOrderVehicle}
                 onSubmitRating={handleSubmitRating}
                 onSaveStorefront={handleSaveStorefront}
                 onUpsertStoreProduct={handleUpsertStoreProduct}
                 onToggleStoreProductActive={handleToggleStoreProductActive}
                 onDeleteStoreProduct={handleDeleteStoreProduct}
-                onPreviewStorefront={(id) => setPreviewStorefrontMerchantId(id)}
-                activeTab={merchantWorkspaceTab}
-                onTabChange={setMerchantWorkspaceTab}
+                onPreviewStorefront={(id) => {
+                  if (!canAccessMerchantStorefront(currentUser)) {
+                    showToast(
+                      'Vitrine pública exclusiva para contas PJ com CNPJ aprovado.'
+                    );
+                    return;
+                  }
+                  setPreviewStorefrontMerchantId(id);
+                }}
+                activeTab={
+                  canAccessMerchantStorefront(currentUser)
+                    ? merchantWorkspaceTab
+                    : 'entregas'
+                }
+                onTabChange={(next) => {
+                  if (
+                    next === 'vitrine' &&
+                    !canAccessMerchantStorefront(currentUser)
+                  ) {
+                    setMerchantWorkspaceTab('entregas');
+                    return;
+                  }
+                  setMerchantWorkspaceTab(next);
+                }}
                 formRef={merchantFormRef}
               />
             )}
@@ -2061,6 +2278,7 @@ export default function App() {
                 onSelectCourier={setActiveCourierId}
                 onAcceptOrder={handleAcceptOrder}
                 onSendQuickNotice={handleSendCourierQuickNotice}
+                onConfirmOrderCollected={handleConfirmOrderCollected}
                 onConfirmStop={handleConfirmStop}
                 onCompleteOrder={handleCompleteOrder}
                 onUpdateBikeRadius={handleUpdateBikeRadius}
@@ -2095,6 +2313,7 @@ export default function App() {
                 onSeedTestData={handleSeedTestData}
                 onUpdatePlatformPixKey={handleUpdatePlatformPixKey}
                 onMarkRepasseDone={handleMarkAdminRepasseDone}
+                onConfirmOrderCollected={handleConfirmOrderCollected}
               />
             )}
 
@@ -2110,13 +2329,23 @@ export default function App() {
                 onSelectMerchant={setActiveMerchantId}
                 onCreateOrder={handleCreateOrder}
                 onConfirmPixPayment={handleConfirmMerchantPixPayment}
+                onConfirmOrderCollected={handleConfirmOrderCollected}
                 onUpgradeOrderVehicle={handleUpgradeWaitingOrderVehicle}
                 onSubmitRating={handleSubmitRating}
                 onSaveStorefront={handleSaveStorefront}
                 onUpsertStoreProduct={handleUpsertStoreProduct}
                 onToggleStoreProductActive={handleToggleStoreProductActive}
                 onDeleteStoreProduct={handleDeleteStoreProduct}
-                onPreviewStorefront={(id) => setPreviewStorefrontMerchantId(id)}
+                onPreviewStorefront={(id) => {
+                  const target = profiles.find((p) => p.id === id);
+                  if (!canAccessMerchantStorefront(target)) {
+                    showToast(
+                      'Vitrine pública exclusiva para contas PJ com CNPJ aprovado.'
+                    );
+                    return;
+                  }
+                  setPreviewStorefrontMerchantId(id);
+                }}
                 activeTab={merchantWorkspaceTab}
                 onTabChange={setMerchantWorkspaceTab}
                 formRef={merchantFormRef}
@@ -2135,6 +2364,7 @@ export default function App() {
                 onSelectCourier={setActiveCourierId}
                 onAcceptOrder={handleAcceptOrder}
                 onSendQuickNotice={handleSendCourierQuickNotice}
+                onConfirmOrderCollected={handleConfirmOrderCollected}
                 onConfirmStop={handleConfirmStop}
                 onCompleteOrder={handleCompleteOrder}
                 onUpdateBikeRadius={handleUpdateBikeRadius}
