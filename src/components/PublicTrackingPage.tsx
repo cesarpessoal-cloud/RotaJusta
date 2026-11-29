@@ -14,7 +14,6 @@ import {
   MessageCircle,
   Package,
   RefreshCw,
-  Route,
   Search,
   ShieldCheck,
   ShoppingBag,
@@ -47,11 +46,14 @@ import { CourierAvatar, VehiclePlateBadge } from './CourierAvatar';
 import { FreightBadge, OrderStatusBadge } from './EvBadge';
 import { PortoAlegreMap } from './PortoAlegreMap';
 import { RatingBadge } from './RatingWidgets';
+import { RotaJustaLogo } from './RotaJustaLogo';
 
 interface PublicTrackingPageProps {
   initialCode?: string;
   onBackToLanding: () => void;
   onOpenLogin: () => void;
+  isAuthenticatedView?: boolean;
+  backButtonLabel?: string;
 }
 
 function getOrderStatusLabel(status: Order['status']): string {
@@ -66,6 +68,8 @@ export function PublicTrackingPage({
   initialCode = '',
   onBackToLanding,
   onOpenLogin,
+  isAuthenticatedView = false,
+  backButtonLabel,
 }: PublicTrackingPageProps) {
   const [codeInput, setCodeInput] = useState<string>(initialCode);
   const [order, setOrder] = useState<Order | null>(null);
@@ -76,6 +80,8 @@ export function PublicTrackingPage({
   const [activeAlertNotice, setActiveAlertNotice] =
     useState<CourierQuickNotice | null>(null);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
 
   const lastSeenNoticeKeyRef = useRef<string | null>(null);
   const soundEnabledRef = useRef<boolean>(soundEnabled);
@@ -113,6 +119,7 @@ export function PublicTrackingPage({
       }
 
       setOrder(freshOrder);
+      setLastUpdatedAt(new Date().toISOString());
     },
     []
   );
@@ -200,6 +207,7 @@ export function PublicTrackingPage({
     const deliveryId = order.id;
 
     const refreshCurrentOrder = async () => {
+      setIsRefreshing(true);
       try {
         const dir =
           profilesCache.length > 0
@@ -211,6 +219,8 @@ export function PublicTrackingPage({
         }
       } catch {
         // Ignore transient background fetch error
+      } finally {
+        setIsRefreshing(false);
       }
     };
 
@@ -242,20 +252,25 @@ export function PublicTrackingPage({
       )
       .subscribe();
 
-    const pollInterval =
-      !isOrderFinished(order.status)
-        ? window.setInterval(() => {
-            void refreshCurrentOrder();
-          }, 15000)
-        : undefined;
-
-    return () => {
-      void supabase.removeChannel(channel);
-      if (pollInterval) {
-        window.clearInterval(pollInterval);
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshCurrentOrder();
       }
     };
-  }, [order?.id, order?.status, profilesCache, applyFetchedOrder]);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    const pollInterval = window.setInterval(() => {
+      void refreshCurrentOrder();
+    }, 5000);
+
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      void supabase.removeChannel(channel);
+      window.clearInterval(pollInterval);
+    };
+  }, [order?.id, profilesCache, applyFetchedOrder]);
 
   useEffect(() => {
     if (!activeAlertNotice) return;
@@ -321,18 +336,8 @@ export function PublicTrackingPage({
     <div className="min-h-screen flex flex-col bg-zinc-50 text-zinc-900">
       <header className="sticky top-0 z-40 border-b border-zinc-200 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs shrink-0">
-              <Route className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div className="min-w-0">
-              <span className="font-display text-base sm:text-lg font-bold tracking-tight text-zinc-950 block leading-none">
-                RotaJusta · Rastreamento
-              </span>
-              <span className="text-[11px] font-medium text-emerald-700 mt-0.5 block truncate">
-                Acompanhamento público em tempo real · Porto Alegre
-              </span>
-            </div>
+          <div className="flex items-center gap-3 min-w-0">
+            <RotaJustaLogo variant="navbar" />
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
@@ -362,16 +367,21 @@ export function PublicTrackingPage({
               className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 whitespace-nowrap"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Início</span>
+              <span>
+                {backButtonLabel ||
+                  (isAuthenticatedView ? 'Voltar ao Painel' : 'Início')}
+              </span>
             </button>
 
-            <button
-              type="button"
-              onClick={onOpenLogin}
-              className="hidden sm:inline-flex items-center rounded-lg bg-zinc-900 px-3 py-2 text-xs font-semibold text-white hover:bg-zinc-800 whitespace-nowrap"
-            >
-              Entrar
-            </button>
+            {!isAuthenticatedView && (
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                className="hidden sm:inline-flex items-center rounded-lg bg-zinc-900 px-3 py-2 text-xs font-semibold text-white hover:bg-zinc-800 whitespace-nowrap"
+              >
+                Entrar
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -572,6 +582,91 @@ export function PublicTrackingPage({
                     <ExternalLink className="h-3 w-3 opacity-80" aria-hidden="true" />
                   </a>
                 </div>
+              </div>
+
+              {/* Barra de Auto-Atualização em Tempo Real + Progresso do Status */}
+              <div className="rounded-xl border border-zinc-200 bg-zinc-50/80 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-2 font-semibold text-emerald-800">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        isOrderFinished(order.status)
+                          ? 'bg-zinc-400'
+                          : isRefreshing
+                          ? 'bg-emerald-500 animate-ping'
+                          : 'bg-emerald-500 animate-pulse'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {isOrderFinished(order.status)
+                        ? `Pedido finalizado (${getOrderStatusLabel(order.status)})`
+                        : 'Atualização automática em tempo real ativa (a cada 5s)'}
+                    </span>
+                  </span>
+                  {lastUpdatedAt && (
+                    <span className="font-mono text-[11px] text-zinc-600 tabular-nums">
+                      Última atualização:{' '}
+                      {new Date(lastUpdatedAt).toLocaleTimeString('pt-BR', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                      })}
+                    </span>
+                  )}
+                </div>
+
+                {order.status !== 'Cancelado' && (() => {
+                  const steps = [
+                    { key: 'Aguardando', label: 'Aguardando' },
+                    { key: 'Em Rota', label: 'Em Rota' },
+                    {
+                      key: 'Coletado / Retirado',
+                      label: 'Coletado / Retirado',
+                    },
+                    { key: 'Entregue', label: 'Entregue' },
+                  ] as const;
+                  const currentIdx = Math.max(
+                    0,
+                    steps.findIndex((s) => s.key === order.status)
+                  );
+
+                  return (
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {steps.map((step, idx) => {
+                        const isReached = idx <= currentIdx;
+                        const isCurrent = idx === currentIdx;
+                        return (
+                          <div
+                            key={step.key}
+                            className={`rounded-lg border px-2.5 py-2 text-xs transition-colors ${
+                              isCurrent
+                                ? 'border-emerald-600 bg-emerald-600 text-white font-bold shadow-xs'
+                                : isReached
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-900 font-semibold'
+                                : 'border-zinc-200 bg-white text-zinc-400'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-mono text-[10px]">
+                                0{idx + 1}
+                              </span>
+                              {isReached && (
+                                <CheckCircle2
+                                  className={`h-3.5 w-3.5 ${
+                                    isCurrent ? 'text-white' : 'text-emerald-600'
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </div>
+                            <p className="mt-0.5 truncate">{step.label}</p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Active Real-Time Status Notice */}

@@ -49,6 +49,7 @@ import {
   fetchDeliveryByIdWithStops,
   fetchOnlineCouriersCountInSupabase,
   fetchPlatformPixKey,
+  fetchProfileByIdInSupabase,
   fetchProfilesPhonesByIds,
   fetchPublicProfilesDirectory,
   fetchWaitingDeliveries,
@@ -124,6 +125,47 @@ function getInitialEcommerceCatalogFlagFromUrl(): boolean {
   return params.has('catalogo') || params.has('ofertas');
 }
 
+const SESSION_STORAGE_KEY = 'rotajusta_auth_session_v1';
+
+function readPersistedSession(): Profile | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Profile | null;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof parsed.id !== 'string' ||
+      !parsed.id.trim() ||
+      typeof parsed.role !== 'string'
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedSession(profile: Profile): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(profile));
+  } catch {
+    // Ignora falhas de quota/storage privado
+  }
+}
+
+function clearPersistedSession(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    // Ignora falhas de storage privado
+  }
+}
+
 export default function App() {
   const initialTrackingCode = useMemo(() => getInitialTrackingCodeFromUrl(), []);
   const initialStorefrontId = useMemo(() => getInitialStorefrontIdFromUrl(), []);
@@ -131,7 +173,10 @@ export default function App() {
     () => getInitialEcommerceCatalogFlagFromUrl(),
     []
   );
-  const [currentUser, setCurrentUser] = useState<Profile | null>(null);
+  const initialRestoredUser = useMemo(() => readPersistedSession(), []);
+  const [currentUser, setCurrentUser] = useState<Profile | null>(
+    () => initialRestoredUser
+  );
   const [unauthView, setUnauthView] = useState<
     'landing' | 'auth' | 'tracking' | 'storefront' | 'ecommerce'
   >(() =>
@@ -153,8 +198,9 @@ export default function App() {
     useState<EcommerceCatalogSelection | null>(null);
   const [previewStorefrontMerchantId, setPreviewStorefrontMerchantId] =
     useState<string | null>(null);
-  const [previewTrackingCode, setPreviewTrackingCode] =
-    useState<string | null>(null);
+  const [previewTrackingCode, setPreviewTrackingCode] = useState<string | null>(
+    () => (initialRestoredUser && initialTrackingCode ? initialTrackingCode : null)
+  );
   const [authInitialTab, setAuthInitialTab] = useState<AuthTab>('entrar');
   const [authInitialRegChoice, setAuthInitialRegChoice] =
     useState<RegProfileChoice>('pf_solicitante');
@@ -197,9 +243,13 @@ export default function App() {
   const activeCourierIdRef = useRef<string>('');
   const adminViewRef = useRef<AdminSupervisionView>('admin');
   const seenRealtimeOrderIdsRef = useRef<Set<string>>(new Set());
+  const didBootstrapRestoredSessionRef = useRef<boolean>(false);
 
   useEffect(() => {
     currentUserRef.current = currentUser;
+    if (currentUser) {
+      writePersistedSession(currentUser);
+    }
   }, [currentUser]);
 
   useEffect(() => {
@@ -830,19 +880,102 @@ export default function App() {
           setActiveCourierId(user.id);
         }
       } catch (err) {
-        setDbError(
-          err instanceof Error
-            ? err.message
-            : 'Erro ao carregar dados do Supabase.'
-        );
+        if (!silent) {
+          setDbError(
+            err instanceof Error
+              ? err.message
+              : 'Erro ao carregar dados do Supabase.'
+          );
+        }
       } finally {
-        setIsLoading(false);
+        if (!silent) {
+          setIsLoading(false);
+        }
       }
     },
     []
   );
 
+  // Restaura sessão salva no localStorage ao carregar/atualizar (F5) e revalida no Supabase em segundo plano
+  useEffect(() => {
+    if (didBootstrapRestoredSessionRef.current) return;
+    didBootstrapRestoredSessionRef.current = true;
+    if (!initialRestoredUser) return;
+
+    let cancelled = false;
+    void loadRoleWorkspaceData(initialRestoredUser, false);
+
+    if (isSupabaseConfigured) {
+      void fetchProfileByIdInSupabase(initialRestoredUser.id)
+        .then((freshProfile) => {
+          if (cancelled || !freshProfile) return;
+          // Só atualiza se a sessão não tiver sido encerrada manualmente pelo botão Sair
+          if (currentUserRef.current?.id === freshProfile.id) {
+            setCurrentUser(freshProfile);
+            writePersistedSession(freshProfile);
+            void loadRoleWorkspaceData(freshProfile, true);
+          }
+        })
+        .catch(() => {
+          // Em caso de falha transitória de rede, mantém a sessão local ativa
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [initialRestoredUser, loadRoleWorkspaceData]);
+
+  // Atualização automática silenciosa a cada 5 segundos sem recarregar a página
+  useEffect(() => {
+    if (!currentUser || !isSupabaseConfigured) return;
+
+    const silentSync = () => {
+      void loadRoleWorkspaceData(currentUser, true);
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        silentSync();
+      }
+    };
+
+    const intervalId = window.setInterval(silentSync, 5000);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [currentUser, loadRoleWorkspaceData]);
+
+  const handleOpenAuthenticatedTracking = useCallback((orderCode: string) => {
+    const cleanCode = orderCode.trim();
+    if (!cleanCode) return;
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.set('rastreio', cleanCode.replace(/^#/, ''));
+      window.history.replaceState({}, '', url.toString());
+    }
+    setPreviewTrackingCode(cleanCode);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  const handleCloseAuthenticatedTracking = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('rastreio');
+      url.searchParams.delete('pedido');
+      window.history.replaceState({}, '', url.toString());
+    }
+    setPreviewTrackingCode(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
   const handleLoginSuccess = async (profile: Profile) => {
+    writePersistedSession(profile);
     setCurrentUser(profile);
     if (profile.role === 'admin') {
       setAdminView('admin');
@@ -852,6 +985,13 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    clearPersistedSession();
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('rastreio');
+      url.searchParams.delete('pedido');
+      window.history.replaceState({}, '', url.toString());
+    }
     setCurrentUser(null);
     setUnauthView('landing');
     setAdminView('admin');
@@ -1967,8 +2107,10 @@ export default function App() {
       <>
         <PublicTrackingPage
           initialCode={previewTrackingCode}
-          onBackToLanding={() => setPreviewTrackingCode(null)}
-          onOpenLogin={() => setPreviewTrackingCode(null)}
+          isAuthenticatedView
+          backButtonLabel="Voltar ao Painel"
+          onBackToLanding={handleCloseAuthenticatedTracking}
+          onOpenLogin={handleCloseAuthenticatedTracking}
         />
         <OfflineIndicator />
       </>
@@ -1984,7 +2126,7 @@ export default function App() {
           onBackToRotaJusta={() => setPreviewStorefrontMerchantId(null)}
           onOpenTracking={(code) => {
             setPreviewStorefrontMerchantId(null);
-            setPreviewTrackingCode(code);
+            handleOpenAuthenticatedTracking(code);
           }}
           onOrderCreated={(createdOrder) => {
             if (
@@ -2245,6 +2387,7 @@ export default function App() {
                   }
                   setPreviewStorefrontMerchantId(id);
                 }}
+                onOpenOrderTracking={handleOpenAuthenticatedTracking}
                 activeTab={
                   canAccessMerchantStorefront(currentUser)
                     ? merchantWorkspaceTab
@@ -2346,6 +2489,7 @@ export default function App() {
                   }
                   setPreviewStorefrontMerchantId(id);
                 }}
+                onOpenOrderTracking={handleOpenAuthenticatedTracking}
                 activeTab={merchantWorkspaceTab}
                 onTabChange={setMerchantWorkspaceTab}
                 formRef={merchantFormRef}
@@ -2392,8 +2536,8 @@ export default function App() {
       >
         <div className="mx-auto flex max-w-[1440px] flex-col gap-2 px-4 py-5 text-xs text-zinc-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <p>
-            <strong className="font-semibold text-zinc-800">RotaJusta</strong> ·
-            Entregas urbanas e mobilidade justa em Porto Alegre (RS)
+            <strong className="font-semibold text-zinc-800">Rota Justa</strong> ·
+            Entregas Urbanas e Vitrine Local em Porto Alegre (RS)
           </p>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <button

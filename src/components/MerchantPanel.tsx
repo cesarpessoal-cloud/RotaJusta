@@ -162,6 +162,7 @@ interface MerchantPanelProps {
     productId: string;
   }) => Promise<void>;
   onPreviewStorefront?: (merchantId: string) => void;
+  onOpenOrderTracking?: (orderCode: string) => void;
   activeTab?: 'entregas' | 'vitrine';
   onTabChange?: (tab: 'entregas' | 'vitrine') => void;
   formRef?: React.RefObject<HTMLFormElement | null>;
@@ -211,6 +212,7 @@ export function MerchantPanel({
   onToggleStoreProductActive,
   onDeleteStoreProduct,
   onPreviewStorefront,
+  onOpenOrderTracking,
   activeTab,
   onTabChange,
   formRef,
@@ -1005,6 +1007,9 @@ export function MerchantPanel({
       const result = await onCreateOrder(newOrder);
       if (result.order) {
         setExpandedOrderId(result.order.id);
+        if (onOpenOrderTracking && (isPfAccount || orderType === 'frete')) {
+          onOpenOrderTracking(result.order.code);
+        }
       } else {
         setFormError(
           result.errorMessage || 'Não foi possível salvar o pedido no Supabase.'
@@ -1310,7 +1315,7 @@ export function MerchantPanel({
                 Nova Solicitação em Porto Alegre
               </h2>
               <p className="text-xs text-zinc-500">
-                Os pinos no mapa atualizam conforme os bairros e endereços em POA.
+                Cálculo de rota e frete funciona como simulação/estimativa operacional local (sem API de mapa paga).
               </p>
             </div>
 
@@ -1397,16 +1402,115 @@ export function MerchantPanel({
                 <span>Pequeno Frete</span>
               </button>
             </div>
+            <p className="mt-1.5 text-[11px] text-zinc-500">
+              <strong>Entrega Rápida:</strong> pacotes, sacolas e documentos (Moto, Bike ou Carro compacto).{' '}
+              <strong>Pequeno Frete:</strong> móveis, geladeira, sofá e volumes maiores (Utilitário / Fiorino / Van).
+            </p>
             {orderType === 'frete' && (
-              <p className="mt-2 text-xs text-sky-900 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
-                <strong>Pequeno Frete (Utilitário / Fiorino):</strong> base
-                mínima {formatBRL(VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].baseFare)}{' '}
-                (até {VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].baseKm} km) +{' '}
-                {formatBRL(VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].perKmRate)}/km adicional.
-                Taxa operacional inicial de{' '}
-                {formatBRL(VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].initialPlatformFee)}.
-              </p>
+              <div className="mt-2.5 rounded-xl border border-sky-200 bg-sky-50/90 px-3.5 py-2.5 text-xs text-sky-950 space-y-1">
+                <p className="font-bold flex items-center gap-1.5 text-sky-900">
+                  <Truck className="h-4 w-4 text-sky-700 shrink-0" aria-hidden="true" />
+                  <span>Pequeno Frete aciona Utilitário / Fiorino / Van</span>
+                </p>
+                <p className="leading-relaxed text-sky-900">
+                  Diferente das entregas rápidas de moto ou bike, esta modalidade
+                  envia veículos de carga leve (Utilitário, Fiorino ou Van) para
+                  transportar itens maiores como móveis, eletrodomésticos e caixas volumosas.
+                </p>
+                <p className="font-mono text-[11px] text-sky-800">
+                  Base mínima {formatBRL(VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].baseFare)}{' '}
+                  (até {VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].baseKm} km) +{' '}
+                  {formatBRL(VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].perKmRate)}/km adicional ·
+                  Taxa operacional inicial de{' '}
+                  {formatBRL(VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].initialPlatformFee)}.
+                </p>
+              </div>
             )}
+
+            {(orderType === 'frete' || isPfAccount) && (() => {
+              const hasOrigin = Boolean(pickupAddr.street.trim());
+              const hasDestination =
+                orderType === 'rota'
+                  ? routeStops.length > 0 &&
+                    routeStops.every((s) => Boolean(s.addressData.street.trim()))
+                  : Boolean(destAddr.street.trim());
+              const hasSimulation = pricing.grossTotal > 0;
+              const journeySteps = [
+                {
+                  num: '1',
+                  label: 'Origem',
+                  done: hasOrigin,
+                  active: !hasOrigin,
+                },
+                {
+                  num: '2',
+                  label: 'Destino',
+                  done: hasDestination,
+                  active: hasOrigin && !hasDestination,
+                },
+                {
+                  num: '3',
+                  label: 'Simulação de valor/veículo',
+                  done: hasOrigin && hasDestination && hasSimulation,
+                  active: hasOrigin && hasDestination,
+                },
+                {
+                  num: '4',
+                  label: 'Confirmação',
+                  done: false,
+                  active: hasOrigin && hasDestination && hasSimulation,
+                },
+                {
+                  num: '5',
+                  label: 'Acompanhamento do status',
+                  done: false,
+                  active: false,
+                },
+              ];
+
+              return (
+                <div
+                  aria-label="Etapas do pedido"
+                  className="mt-3 rounded-xl border border-zinc-200 bg-zinc-50/90 p-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-zinc-700">
+                      Jornada do pedido em 5 etapas
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold text-emerald-700 tabular-nums">
+                      Simulação atual: {selectedModalRule.shortLabel} · {formatBRL(pricing.grossTotal)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+                    {journeySteps.map((step) => (
+                      <div
+                        key={step.num}
+                        className={`rounded-lg border px-2.5 py-1.5 text-[11px] leading-tight transition-colors ${
+                          step.done
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-950 font-semibold'
+                            : step.active
+                            ? 'border-zinc-900 bg-white text-zinc-950 font-semibold shadow-2xs'
+                            : 'border-zinc-200 bg-white/70 text-zinc-500'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-mono text-[10px] font-bold">
+                            Etapa {step.num}
+                          </span>
+                          {step.done && (
+                            <CheckCircle2
+                              className="h-3 w-3 text-emerald-600 shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                        </div>
+                        <p className="mt-0.5">{step.label}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Categoria de Veículo (Precificação Diferenciada por Modal + Disponibilidade Online) */}
@@ -1608,10 +1712,10 @@ export function MerchantPanel({
               idPrefix="pickup"
               sectionLabel={
                 flowDirection === 'receber'
-                  ? '1. Endereço de Retirada de Terceiros (Onde buscar)'
+                  ? '1. Origem — Retirada de Terceiros (Onde buscar)'
                   : orderType === 'frete'
                   ? '1. Origem da Carga / Coleta (Seu Endereço)'
-                  : '1. Endereço de Coleta (Seu Endereço)'
+                  : '1. Origem — Endereço de Coleta (Seu Endereço)'
               }
               value={pickupAddr}
               onChange={handlePickupChange}
@@ -1638,10 +1742,10 @@ export function MerchantPanel({
                   idPrefix="dest"
                   sectionLabel={
                     flowDirection === 'receber'
-                      ? '2. Endereço de Entrega para Você (Seu Cadastro)'
+                      ? '2. Destino — Entrega para Você (Seu Cadastro)'
                       : orderType === 'frete'
                       ? '2. Destino do Pequeno Frete (CEP ou Busca Inteligente)'
-                      : '2. Endereço de Entrega (Destinatário)'
+                      : '2. Destino — Endereço de Entrega (Destinatário)'
                   }
                   value={destAddr}
                   onChange={handleDestChange}
@@ -2139,8 +2243,23 @@ export function MerchantPanel({
 
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-2">
             <p className="text-xs text-zinc-500">
-              O pedido entra imediatamente no Mural do Entregador como{' '}
-              <span className="font-medium text-zinc-800">Aguardando</span>.
+              {isPfAccount || orderType === 'frete' ? (
+                <>
+                  <strong>4. Confirmação:</strong> ao confirmar, o pedido vai para
+                  o mural como{' '}
+                  <span className="font-medium text-zinc-800">Aguardando</span> e
+                  você segue direto para o{' '}
+                  <span className="font-medium text-emerald-700">
+                    acompanhamento de status ao vivo (5s)
+                  </span>
+                  .
+                </>
+              ) : (
+                <>
+                  O pedido entra imediatamente no Mural do Entregador como{' '}
+                  <span className="font-medium text-zinc-800">Aguardando</span>.
+                </>
+              )}
             </p>
             <button
               type="submit"
@@ -2150,11 +2269,13 @@ export function MerchantPanel({
               <Plus className="h-4 w-4" aria-hidden="true" />
               <span>
                 {isSubmitting
-                  ? 'Publicando no Supabase...'
+                  ? 'Confirmando pedido...'
                   : orderType === 'rapida'
-                  ? 'Publicar Entrega Rápida'
+                  ? isPfAccount
+                    ? 'Confirmar Entrega Rápida'
+                    : 'Publicar Entrega Rápida'
                   : orderType === 'frete'
-                  ? 'Publicar Pequeno Frete'
+                  ? 'Confirmar Pequeno Frete'
                   : 'Publicar Rota de Pacotes'}
               </span>
             </button>
@@ -2167,17 +2288,17 @@ export function MerchantPanel({
             pickup={previewPickup}
             stops={previewStops}
             heightClass="h-[290px]"
-            title="Prévia da Rota em Porto Alegre"
+            title="Prévia da Rota (Simulação Operacional)"
           />
 
           <div className="rounded-xl border border-zinc-200 bg-white p-5 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-2 border-b border-zinc-100 pb-4">
               <div>
                 <p className="text-xs font-medium text-emerald-700">
-                  Transparência Financeira · {selectedModalRule.label}
+                  3. Simulação de Valor e Veículo · {selectedModalRule.label}
                 </p>
                 <h3 className="font-display text-lg font-semibold text-zinc-900">
-                  Resumo do Cálculo
+                  Resumo do Cálculo (Simulação)
                 </h3>
               </div>
               <span className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-[11px] font-semibold text-zinc-800">
@@ -2355,11 +2476,17 @@ export function MerchantPanel({
       <section className="space-y-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <h2 className="font-display text-xl font-semibold text-zinc-900">
-              Pedidos e Entregas
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="font-display text-xl font-semibold text-zinc-900">
+                Pedidos e Entregas
+              </h2>
+              <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                <span>Auto-atualização 5s</span>
+              </span>
+            </div>
             <p className="text-xs text-zinc-500">
-              Acompanhe pedidos em curso em tempo real ou consulte os finalizados.
+              Acompanhe pedidos em curso em tempo real (sem recarregar a página) ou consulte os finalizados.
             </p>
           </div>
 
@@ -2610,6 +2737,18 @@ export function MerchantPanel({
                                 aria-hidden="true"
                               />
                               <span>Pagar / Confirmar Pix</span>
+                            </button>
+                          ) : onOpenOrderTracking ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenOrderTracking(order.code)}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 whitespace-nowrap"
+                            >
+                              <ExternalLink
+                                className="h-3.5 w-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>Acompanhar Rastreio</span>
                             </button>
                           ) : (
                             <a

@@ -438,11 +438,11 @@ export function PortoAlegreMap({
                 </span>
               ) : !routeResult.isFallback ? (
                 <span className="hidden sm:inline text-[10px] font-medium text-blue-700">
-                  Via ruas
+                  Simulação de ruas
                 </span>
               ) : (
                 <span className="hidden sm:inline text-[10px] font-medium text-zinc-500">
-                  Estimado
+                  Estimativa local
                 </span>
               )}
             </div>

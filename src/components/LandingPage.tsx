@@ -62,6 +62,7 @@ import { CourierAvatar } from './CourierAvatar';
 import type { EcommerceCatalogSelection } from './EcommerceCatalogPage';
 import { LegalDocTab, LegalModal } from './LegalModal';
 import { PWAInstallButton } from './PWAInstallButton';
+import { RotaJustaLogo } from './RotaJustaLogo';
 
 interface LandingPageProps {
   onlineCouriersCount: number;
@@ -345,12 +346,9 @@ export function LandingPage({
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 lg:gap-8 px-4 py-3.5 sm:px-6">
           <a
             href="#inicio-rotajusta"
-            className="inline-flex items-center gap-2 font-display text-lg sm:text-xl font-bold tracking-tight text-zinc-950 whitespace-nowrap shrink-0"
+            className="inline-flex items-center shrink-0"
           >
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-white shrink-0">
-              <Route className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <span>RotaJusta</span>
+            <RotaJustaLogo variant="navbar" />
           </a>
 
           <nav
@@ -536,6 +534,40 @@ export function LandingPage({
               </div>
             </div>
 
+            {/* Resumo Objetivo dos 3 Perfis da Plataforma */}
+            <div
+              aria-label="Resumo dos perfis Rota Justa"
+              className="grid grid-cols-1 gap-3 rounded-2xl border border-zinc-200 bg-zinc-50/90 p-3.5 sm:grid-cols-3"
+            >
+              <div className="flex items-start gap-2.5 rounded-xl bg-white border border-zinc-200/80 px-3.5 py-2.5">
+                <User className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="text-xs">
+                  <p className="font-bold text-zinc-900">PF · Pessoa Física</p>
+                  <p className="text-zinc-600">
+                    Compra nas vitrines e solicita entregas ou coletas
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-start gap-2.5 rounded-xl bg-white border border-zinc-200/80 px-3.5 py-2.5">
+                <Store className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="text-xs">
+                  <p className="font-bold text-zinc-900">PJ · Lojista / Empresa</p>
+                  <p className="text-zinc-600">
+                    Anuncia na vitrine local e gerencia vendas e entregas
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-start gap-2.5 rounded-xl bg-white border border-zinc-200/80 px-3.5 py-2.5">
+                <Bike className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="text-xs">
+                  <p className="font-bold text-zinc-900">Entregador / Motorista</p>
+                  <p className="text-zinc-600">
+                    Aceita corridas compatíveis e executa entregas via Pix
+                  </p>
+                </div>
+              </div>
+            </div>
+
             {/* Três Caminhos Diretos e Bem Diferenciados */}
             <div
               id="caminhos-rotajusta"
@@ -694,16 +726,23 @@ export function LandingPage({
           >
             <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 space-y-6">
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <p className="text-xs font-semibold text-emerald-700">
-                    Simulador em Tempo Real · Porto Alegre (RS)
+                    Simulação / Estimativa Operacional · Porto Alegre (RS)
                   </p>
                   <h2 className="font-display text-2xl font-bold text-zinc-950">
-                    Cálculo de Pequeno Frete e Entrega Rápida por CEP
+                    Simulador de Pequeno Frete e Entrega Rápida por CEP
                   </h2>
                   <p className="text-sm text-zinc-600">
-                    Informe o CEP ou endereço de retirada e destino para ver o
-                    valor transparente por categoria de veículo antes de publicar.
+                    Informe o CEP ou endereço de retirada e destino para obter uma{' '}
+                    <strong className="font-semibold text-zinc-800">
+                      simulação/estimativa operacional
+                    </strong>{' '}
+                    de distância e frete (sem exigir API de mapa paga).{' '}
+                    <span className="text-zinc-700">
+                      <strong>Entrega Rápida</strong> atende pacotes e sacolas (Bike, Moto ou Carro);{' '}
+                      <strong>Pequeno Frete</strong> atende móveis e cargas maiores (Utilitário / Fiorino / Van).
+                    </span>
                   </p>
                 </div>
                 <button
@@ -1022,6 +1061,9 @@ export function LandingPage({
           className="scroll-mt-20 border-b border-zinc-200 bg-zinc-50"
         >
           <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 sm:py-14 space-y-6">
+            <div className="flex justify-center">
+              <RotaJustaLogo variant="hero" />
+            </div>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
               <div className="space-y-1">
                 <p className="text-xs font-semibold text-emerald-700">
@@ -1644,12 +1686,10 @@ export function LandingPage({
       {/* Footer */}
       <footer className="border-t border-zinc-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-6 text-xs text-zinc-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <div className="flex items-center gap-2">
-            <span className="font-display font-bold text-zinc-900">
-              RotaJusta
-            </span>
+          <div className="flex items-center gap-2.5">
+            <RotaJustaLogo variant="navbar" />
             <span>·</span>
-            <span>Entregas urbanas e mobilidade justa em Porto Alegre (RS)</span>
+            <span>Entregas Urbanas e Vitrine Local · Porto Alegre (RS)</span>
           </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <button

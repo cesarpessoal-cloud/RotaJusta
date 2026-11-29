@@ -37,6 +37,12 @@ import { isValidBrazilianPlate } from '../utils/courierIdentity';
 import { getFipeGroupForVehicleType } from '../utils/fipeApi';
 import { formatCpfOrCnpj } from '../utils/documentValidation';
 import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
+import {
+  extractPhoneDigits,
+  formatLoginPhoneOrAdmin,
+  formatPhoneMask,
+  isValidBrPhone,
+} from '../utils/phoneValidation';
 import { uploadImageToSupabaseStorage } from '../lib/supabaseStorage';
 import {
   getPixKeyPlaceholder,
@@ -126,7 +132,11 @@ export function MyAccountModal({
   );
 
   // Sensitive: Login Identifier (Phone / admin)
-  const [phoneInput, setPhoneInput] = useState(currentUser.phone);
+  const [phoneInput, setPhoneInput] = useState(() =>
+    currentUser.role === 'admin'
+      ? formatLoginPhoneOrAdmin(currentUser.phone)
+      : formatPhoneMask(currentUser.phone) || currentUser.phone
+  );
   const [phonePin, setPhonePin] = useState('');
   const [phoneTotp, setPhoneTotp] = useState('');
   const [isSavingPhone, setIsSavingPhone] = useState(false);
@@ -389,10 +399,21 @@ export function MyAccountModal({
     e.preventDefault();
     setPhoneMsg(null);
 
-    if (!phoneInput.trim()) {
+    const trimmedPhone = phoneInput.trim();
+    if (!trimmedPhone) {
       setPhoneMsg({
         type: 'err',
-        text: 'Informe o novo telefone ou identificador de acesso.',
+        text: 'Informe o novo telefone com DDD (10 ou 11 dígitos) ou identificador.',
+      });
+      return;
+    }
+    if (
+      !(currentUser.role === 'admin' && trimmedPhone.toLowerCase() === 'admin') &&
+      !isValidBrPhone(trimmedPhone)
+    ) {
+      setPhoneMsg({
+        type: 'err',
+        text: 'Telefone incompleto ou inválido. Informe DDD + número com 10 ou 11 dígitos (ex.: (51) 99999-0000).',
       });
       return;
     }
@@ -1196,12 +1217,36 @@ export function MyAccountModal({
                 </label>
                 <input
                   id="acc-phone"
-                  type="text"
+                  type={currentUser.role === 'admin' ? 'text' : 'tel'}
+                  inputMode={currentUser.role === 'admin' ? 'text' : 'numeric'}
+                  maxLength={15}
                   value={phoneInput}
-                  onChange={(e) => setPhoneInput(e.target.value)}
-                  placeholder="(51) 99999-0000 ou admin"
-                  className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 focus:border-emerald-600 focus:outline-none"
+                  onChange={(e) =>
+                    setPhoneInput(
+                      currentUser.role === 'admin'
+                        ? formatLoginPhoneOrAdmin(e.target.value)
+                        : formatPhoneMask(e.target.value)
+                    )
+                  }
+                  placeholder={
+                    currentUser.role === 'admin'
+                      ? '(51) 99999-0000 ou admin'
+                      : '(51) 99999-0000'
+                  }
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 placeholder:font-sans focus:border-emerald-600 focus:outline-none"
                 />
+                {phoneInput.trim().length > 0 &&
+                  !(
+                    currentUser.role === 'admin' &&
+                    (phoneInput.trim().toLowerCase() === 'admin' ||
+                      /^[a-z]+$/.test(phoneInput.trim().toLowerCase()))
+                  ) &&
+                  extractPhoneDigits(phoneInput).length > 0 &&
+                  !isValidBrPhone(phoneInput) && (
+                    <p className="mt-1 text-[11px] font-medium text-amber-700">
+                      Informe DDD + número completo (10 ou 11 dígitos).
+                    </p>
+                  )}
               </div>
 
               <div>

@@ -65,6 +65,12 @@ import { CourierAvatar } from './CourierAvatar';
 import { PixQrCodeSettlement } from './PixQrCodeSettlement';
 import { ProductImageGallery } from './ProductImageGallery';
 import { RatingBadge } from './RatingWidgets';
+import { RotaJustaLogo } from './RotaJustaLogo';
+import {
+  extractPhoneDigits,
+  formatPhoneMask,
+  isValidBrPhone,
+} from '../utils/phoneValidation';
 
 interface PublicStorefrontPageProps {
   merchantId: string;
@@ -431,6 +437,12 @@ export function PublicStorefrontPage({
     }
     if (!customerName.trim()) {
       setCheckoutError('Informe seu nome completo para a entrega.');
+      return;
+    }
+    if (customerPhone.trim() && !isValidBrPhone(customerPhone)) {
+      setCheckoutError(
+        'Informe um WhatsApp válido com DDD (10 ou 11 dígitos, ex.: (51) 99999-0000) ou deixe em branco.'
+      );
       return;
     }
     if (!destAddr.street.trim()) {
@@ -1131,11 +1143,21 @@ export function PublicStorefrontPage({
                       <input
                         id="checkout-phone"
                         type="tel"
+                        inputMode="numeric"
+                        maxLength={15}
                         value={customerPhone}
-                        onChange={(e) => setCustomerPhone(e.target.value)}
+                        onChange={(e) =>
+                          setCustomerPhone(formatPhoneMask(e.target.value))
+                        }
                         placeholder="(51) 99999-0000"
-                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-emerald-600 focus:outline-none"
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 placeholder:font-sans focus:border-emerald-600 focus:outline-none"
                       />
+                      {extractPhoneDigits(customerPhone).length > 0 &&
+                        !isValidBrPhone(customerPhone) && (
+                          <p className="mt-1 text-[10px] font-medium text-amber-700">
+                            Digite DDD + número (10 ou 11 dígitos).
+                          </p>
+                        )}
                     </div>
                   </div>
 
@@ -1401,6 +1423,23 @@ export function PublicStorefrontPage({
           </>
         )}
       </main>
+
+      <footer className="border-t border-zinc-200 bg-white mt-8">
+        <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-5 text-xs text-zinc-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <RotaJustaLogo variant="navbar" />
+            <span>·</span>
+            <span>Vitrine local com entrega integrada em Porto Alegre (RS)</span>
+          </div>
+          <button
+            type="button"
+            onClick={onBackToRotaJusta}
+            className="self-start sm:self-auto font-semibold text-emerald-700 hover:underline"
+          >
+            {backButtonLabel} →
+          </button>
+        </div>
+      </footer>
     </div>
   );
 }

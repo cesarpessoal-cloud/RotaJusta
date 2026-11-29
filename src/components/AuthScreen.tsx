@@ -14,7 +14,6 @@ import {
   Mail,
   Phone,
   RefreshCw,
-  Route,
   Search,
   ShieldAlert,
   Store,
@@ -28,6 +27,7 @@ import { CourierAvatar } from './CourierAvatar';
 import { FipeVehicleFields } from './FipeVehicleFields';
 import { LegalDocTab, LegalModal } from './LegalModal';
 import { PWAInstallButton } from './PWAInstallButton';
+import { RotaJustaLogo } from './RotaJustaLogo';
 import {
   insertProfileInSupabase,
   loginWithPhoneAndPin,
@@ -55,6 +55,12 @@ import {
 import { isValidBrazilianPlate } from '../utils/courierIdentity';
 import { getFipeGroupForVehicleType } from '../utils/fipeApi';
 import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
+import {
+  extractPhoneDigits,
+  formatLoginPhoneOrAdmin,
+  formatPhoneMask,
+  isValidBrPhone,
+} from '../utils/phoneValidation';
 import { uploadImageToSupabaseStorage } from '../lib/supabaseStorage';
 import { getPixKeyPlaceholder, PIX_KEY_TYPES } from '../utils/pix';
 import { hasCleanMobilityDiscount } from '../utils/pricing';
@@ -233,8 +239,15 @@ export function AuthScreen({
     setPendingProfile(null);
     setBlockedProfile(null);
 
-    if (!loginIdentifier.trim()) {
-      setLoginError('Informe seu telefone cadastrado ou o usuário admin.');
+    const trimmedLogin = loginIdentifier.trim();
+    if (!trimmedLogin) {
+      setLoginError('Informe seu telefone cadastrado com DDD ou o usuário admin.');
+      return;
+    }
+    if (trimmedLogin.toLowerCase() !== 'admin' && !isValidBrPhone(trimmedLogin)) {
+      setLoginError(
+        'Telefone incompleto ou inválido. Informe DDD + número (10 ou 11 dígitos, ex.: (51) 99999-0000) ou o usuário admin.'
+      );
       return;
     }
     if (!/^\d{4}$/.test(loginPin.trim())) {
@@ -504,8 +517,10 @@ export function AuthScreen({
         );
         return;
       }
-      if (!regPhone.trim()) {
-        setRegError('Preencha o WhatsApp / Telefone de contato da loja.');
+      if (!isValidBrPhone(regPhone)) {
+        setRegError(
+          'WhatsApp / Telefone incompleto ou inválido. Informe DDD + número com 10 ou 11 dígitos (ex.: (51) 99999-0000).'
+        );
         return;
       }
 
@@ -549,9 +564,11 @@ export function AuthScreen({
           neighborhood: 'Porto Alegre',
           hasEar: false,
           accessPin: regPin.trim(),
-          approvalStatus: 'Aprovado',
+          approvalStatus: 'Aguardando Aprovação',
         });
-        onLoginSuccess(created);
+        setLoginIdentifier(created.phone);
+        setLoginPin(regPin.trim());
+        setPendingProfile(created);
       } catch (err) {
         setRegError(
           err instanceof Error
@@ -572,8 +589,14 @@ export function AuthScreen({
       return;
     }
 
-    if (!regName.trim() || !regPhone.trim()) {
-      setRegError('Preencha seu nome completo e telefone.');
+    if (!regName.trim()) {
+      setRegError('Preencha seu nome completo.');
+      return;
+    }
+    if (!isValidBrPhone(regPhone)) {
+      setRegError(
+        'Telefone incompleto ou inválido. Informe DDD + número com 10 ou 11 dígitos (ex.: (51) 99999-0000).'
+      );
       return;
     }
 
@@ -727,35 +750,63 @@ export function AuthScreen({
     );
   }
 
-  // Friendly Pending Analysis View
+  // Friendly Pending Analysis View (PJ Lojista or Entregador)
   if (pendingProfile) {
+    const isPendingPjProfile = pendingProfile.personType === 'PJ';
     return (
       <div className="min-h-screen bg-zinc-50 flex flex-col justify-center px-4 py-10">
         <div className="mx-auto w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-7 space-y-5 shadow-xs text-center">
+          <div className="flex justify-center">
+            <RotaJustaLogo variant="hero" />
+          </div>
+
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-amber-50 border border-amber-200 text-amber-600">
             <Clock className="h-6 w-6" aria-hidden="true" />
           </div>
 
           <div className="space-y-2">
             <p className="text-xs font-semibold text-emerald-700">
-              RotaJusta · Porto Alegre (RS)
+              Porto Alegre (RS) · Análise Cadastral
             </p>
             <h1 className="font-display text-xl font-bold text-zinc-900">
-              Cadastro em Análise
+              {isPendingPjProfile
+                ? 'Cadastro PJ Recebido — Em Análise'
+                : 'Cadastro em Análise'}
             </h1>
             <p className="text-sm text-zinc-700 leading-relaxed">
-              Seu cadastro está em análise pela equipe RotaJusta de Porto Alegre.
-              Assim que aprovado, seu mural será liberado.
+              {isPendingPjProfile
+                ? 'Seu cadastro empresarial foi recebido e está em análise para liberação da vitrine/loja. Enquanto estiver pendente de aprovação no Admin, a criação e edição de produtos e a vitrine pública permanecem bloqueadas.'
+                : 'Seu cadastro está em análise pela equipe RotaJusta de Porto Alegre. Assim que aprovado, seu mural de entregas será liberado.'}
             </p>
           </div>
 
           <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 text-left text-xs text-zinc-600 space-y-1">
             <p>
-              <span className="text-zinc-400">Nome:</span>{' '}
-              <strong className="text-zinc-900">{pendingProfile.name}</strong>
+              <span className="text-zinc-400">
+                {isPendingPjProfile ? 'Loja / Empresa:' : 'Nome:'}
+              </span>{' '}
+              <strong className="text-zinc-900">
+                {pendingProfile.businessName || pendingProfile.name}
+              </strong>
             </p>
+            {isPendingPjProfile && pendingProfile.companyLegalName && (
+              <p>
+                <span className="text-zinc-400">Razão Social:</span>{' '}
+                <span className="text-zinc-800">
+                  {pendingProfile.companyLegalName}
+                </span>
+              </p>
+            )}
+            {pendingProfile.businessSegment && (
+              <p>
+                <span className="text-zinc-400">Segmento:</span>{' '}
+                <span className="text-zinc-800">
+                  {pendingProfile.businessSegment}
+                </span>
+              </p>
+            )}
             <p>
-              <span className="text-zinc-400">Telefone:</span>{' '}
+              <span className="text-zinc-400">Telefone / Login:</span>{' '}
               <span className="font-mono text-zinc-800">{pendingProfile.phone}</span>
             </p>
             {pendingProfile.vehicleType && (
@@ -854,18 +905,38 @@ export function AuthScreen({
         )}
 
         {/* Brand Header */}
-        <div className="text-center space-y-2">
-          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs">
-            <Route className="h-6 w-6" aria-hidden="true" />
+        <div className="text-center space-y-3">
+          <div className="flex justify-center">
+            <RotaJustaLogo variant="hero" />
           </div>
-          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-zinc-900">
-            RotaJusta
-          </h1>
           <p className="text-sm text-zinc-600">
             Entregas urbanas, rotas e pequenos fretes com taxa fixa justa em{' '}
             <strong className="font-semibold text-zinc-800">Porto Alegre · RS</strong>
           </p>
-          <div className="flex justify-center pt-1">
+
+          {/* Resumo Objetivo dos Perfis */}
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 text-left">
+            <div className="rounded-xl border border-zinc-200 bg-white px-3 py-2">
+              <p className="text-[11px] font-bold text-zinc-900">PF · Cliente</p>
+              <p className="text-[11px] text-zinc-600 leading-snug">
+                Compra nas lojas e solicita entregas/coletas
+              </p>
+            </div>
+            <div className="rounded-xl border border-zinc-200 bg-white px-3 py-2">
+              <p className="text-[11px] font-bold text-emerald-700">PJ · Lojista</p>
+              <p className="text-[11px] text-zinc-600 leading-snug">
+                Anuncia na vitrine local e gerencia vendas/entregas
+              </p>
+            </div>
+            <div className="rounded-xl border border-zinc-200 bg-white px-3 py-2">
+              <p className="text-[11px] font-bold text-zinc-900">Entregador</p>
+              <p className="text-[11px] text-zinc-600 leading-snug">
+                Aceita corridas e executa entregas via Pix
+              </p>
+            </div>
+          </div>
+
+          <div className="flex justify-center pt-0.5">
             <PWAInstallButton />
           </div>
         </div>
@@ -943,12 +1014,23 @@ export function AuthScreen({
                   <input
                     id="login-identifier"
                     type="text"
+                    maxLength={15}
                     value={loginIdentifier}
-                    onChange={(e) => setLoginIdentifier(e.target.value)}
+                    onChange={(e) =>
+                      setLoginIdentifier(formatLoginPhoneOrAdmin(e.target.value))
+                    }
                     placeholder="(51) 99999-0000 ou admin"
-                    className="w-full rounded-lg border border-zinc-300 bg-white pl-9 pr-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+                    className="w-full rounded-lg border border-zinc-300 bg-white pl-9 pr-3 py-2.5 font-mono text-sm text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
                   />
                 </div>
+                {loginIdentifier.trim().length > 0 &&
+                  loginIdentifier.trim().toLowerCase() !== 'admin' &&
+                  !/^[a-z]+$/.test(loginIdentifier.trim().toLowerCase()) &&
+                  !isValidBrPhone(loginIdentifier) && (
+                    <p className="mt-1 text-[11px] font-medium text-amber-700">
+                      Digite DDD + número (10 ou 11 dígitos).
+                    </p>
+                  )}
               </div>
 
               <div>
@@ -1042,7 +1124,7 @@ export function AuthScreen({
                         Empresa / Lojista (Quero despachar vendas)
                       </p>
                       <p className="text-[11px] text-zinc-500 mt-0.5">
-                        Exige CNPJ ativo na Receita Federal · Acesso imediato ao painel
+                        Exige CNPJ ativo · Vitrine/loja liberada após aprovação no Admin
                       </p>
                     </div>
                   </button>
@@ -1373,12 +1455,25 @@ export function AuthScreen({
                   </label>
                   <input
                     id="reg-auth-phone"
-                    type="text"
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={15}
                     value={regPhone}
-                    onChange={(e) => setRegPhone(e.target.value)}
+                    onChange={(e) => setRegPhone(formatPhoneMask(e.target.value))}
                     placeholder="(51) 99999-0000"
-                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+                    className={`w-full rounded-lg border bg-white px-3 py-2 font-mono text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none ${
+                      extractPhoneDigits(regPhone).length > 0 &&
+                      !isValidBrPhone(regPhone)
+                        ? 'border-amber-300 focus:border-amber-500'
+                        : 'border-zinc-300 focus:border-emerald-600'
+                    }`}
                   />
+                  {extractPhoneDigits(regPhone).length > 0 &&
+                    !isValidBrPhone(regPhone) && (
+                      <p className="mt-1 text-[11px] font-medium text-amber-700">
+                        Informe DDD + número completo (10 ou 11 dígitos).
+                      </p>
+                    )}
                 </div>
 
                 <div>
@@ -1701,7 +1796,9 @@ export function AuthScreen({
                 <UserPlus className="h-4 w-4" aria-hidden="true" />
                 <span>
                   {isRegistering
-                    ? 'Criando conta...'
+                    ? 'Enviando...'
+                    : regChoice === 'pj_lojista'
+                    ? 'Enviar Cadastro PJ para Análise'
                     : regRole === 'lojista'
                     ? 'Criar Conta e Entrar'
                     : 'Enviar Cadastro para Análise'}

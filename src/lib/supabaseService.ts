@@ -24,6 +24,10 @@ import {
 } from '../types';
 import { formatCpfOrCnpj, isValidCnpj, onlyDigits } from '../utils/documentValidation';
 import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
+import {
+  isValidBrPhone,
+  normalizeBrPhoneForStorage,
+} from '../utils/phoneValidation';
 import { formatPickupCode } from '../utils/pickupCode';
 import { calculatePricing } from '../utils/pricing';
 import {
@@ -1146,6 +1150,33 @@ export async function loginWithPhoneAndPin(
   return withProducts;
 }
 
+export async function fetchProfileByIdInSupabase(
+  profileId: string
+): Promise<Profile | null> {
+  const cleanId = profileId.trim();
+  if (!cleanId) return null;
+
+  const { data, error } = await runProfileQuery<DbProfileRow | null>((cols) =>
+    supabase
+      .from('profiles')
+      .select(cols)
+      .eq('id', cleanId)
+      .maybeSingle()
+  );
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  if (!data) {
+    return null;
+  }
+
+  const normalized = normalizeProfileFromRow(data);
+  const [withProducts] = await attachProductsToProfiles([normalized]);
+  return withProducts;
+}
+
 async function fetchProductsMapByProfileIds(
   profileIds?: string[],
   onlyActive = false
@@ -1441,19 +1472,38 @@ export async function insertProfileInSupabase(
     approvalStatus?: ApprovalStatus;
   }
 ): Promise<Profile> {
+  const rawPhone = (profile.phone || '').trim();
+  const isAdminIdentifier =
+    profile.role === 'admin' && rawPhone.toLowerCase() === 'admin';
+  if (!isAdminIdentifier && !isValidBrPhone(rawPhone)) {
+    throw new Error(
+      'Telefone inválido ou incompleto. Informe DDD + número com 10 ou 11 dígitos (ex.: (51) 99999-0000).'
+    );
+  }
+  const normalizedPhone = normalizeBrPhoneForStorage(rawPhone);
+
   const isDriverOrCourier =
     profile.role === 'entregador' || profile.role === 'motorista';
-
-  const defaultApproval: ApprovalStatus =
-    profile.role === 'lojista' || profile.role === 'admin'
-      ? 'Aprovado'
-      : 'Aguardando Aprovação';
 
   const docDigits = onlyDigits(
     profile.documentNumber || profile.document || ''
   );
   const resolvedPersonType: PersonType =
     profile.personType || (docDigits.length === 14 ? 'PJ' : 'PF');
+
+  // Regra estrita: apenas PF cliente/solicitante e admin são aprovados automaticamente;
+  // PJ (Lojista) e Entregador/Motorista iniciam obrigatoriamente como 'pendente'.
+  const isPjAccount = resolvedPersonType === 'PJ';
+  const defaultApproval: ApprovalStatus =
+    isPjAccount || isDriverOrCourier
+      ? 'Aguardando Aprovação'
+      : profile.role === 'lojista' || profile.role === 'admin'
+      ? 'Aprovado'
+      : 'Aguardando Aprovação';
+
+  const enforcedApprovalStatus: ApprovalStatus = isPjAccount
+    ? 'Aguardando Aprovação'
+    : profile.approvalStatus || defaultApproval;
 
   if (profile.role === 'lojista' && resolvedPersonType === 'PJ') {
     if (!isValidCnpj(docDigits)) {
@@ -1499,7 +1549,7 @@ export async function insertProfileInSupabase(
 
   const basePayload: Record<string, unknown> = {
     name: profile.name,
-    phone: profile.phone,
+    phone: normalizedPhone,
     email: cleanEmail || null,
     role: profile.role,
     person_type: resolvedPersonType,
@@ -1517,7 +1567,7 @@ export async function insertProfileInSupabase(
           : profile.bikeMaxRadiusKm
         : null,
     cnh_ear: Boolean(profile.hasEar),
-    status: mapApprovalToDbStatus(profile.approvalStatus || defaultApproval),
+    status: mapApprovalToDbStatus(enforcedApprovalStatus),
     access_pin: profile.accessPin,
     pix_key:
       isDriverOrCourier || profile.role === 'admin'
@@ -1670,10 +1720,19 @@ export async function adminUpdateProfileInSupabase(
   input: AdminProfileUpdateInput
 ): Promise<Profile> {
   const cleanName = input.name.trim();
-  const cleanPhone = input.phone.trim();
-  if (!cleanName || !cleanPhone) {
+  const cleanPhoneRaw = input.phone.trim();
+  if (!cleanName || !cleanPhoneRaw) {
     throw new Error('Nome e telefone/usuário de acesso são obrigatórios.');
   }
+
+  const isAdminIdentifier =
+    input.role === 'admin' && cleanPhoneRaw.toLowerCase() === 'admin';
+  if (!isAdminIdentifier && !isValidBrPhone(cleanPhoneRaw)) {
+    throw new Error(
+      'Telefone inválido ou incompleto. Informe DDD + número com 10 ou 11 dígitos (ex.: (51) 99999-0000).'
+    );
+  }
+  const cleanPhone = normalizeBrPhoneForStorage(cleanPhoneRaw);
 
   const cleanEmail = normalizeEmail(input.email || '');
   if (cleanEmail) {
@@ -2298,10 +2357,21 @@ export async function updateLoginIdentifierInSupabase(params: {
     params.totpCode
   );
 
+  const trimmedNewPhone = params.newPhone.trim();
+  if (
+    trimmedNewPhone.toLowerCase() !== 'admin' &&
+    !isValidBrPhone(trimmedNewPhone)
+  ) {
+    throw new Error(
+      'Telefone inválido ou incompleto. Informe DDD + número com 10 ou 11 dígitos (ex.: (51) 99999-0000).'
+    );
+  }
+  const normalizedPhone = normalizeBrPhoneForStorage(trimmedNewPhone);
+
   const { data, error } = await runProfileQuery((cols) =>
     supabase
       .from('profiles')
-      .update({ phone: params.newPhone.trim() })
+      .update({ phone: normalizedPhone })
       .eq('id', params.profileId)
       .select(cols)
       .single()

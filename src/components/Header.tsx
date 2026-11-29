@@ -1,8 +1,9 @@
-import { LogOut, Route, Shield, ShieldCheck, UserCog } from 'lucide-react';
+import { LogOut, Shield, ShieldCheck, UserCog } from 'lucide-react';
 import { Profile } from '../types';
 import { CourierAvatar } from './CourierAvatar';
 import { PropulsionTag } from './EvBadge';
 import { PWAInstallButton } from './PWAInstallButton';
+import { RotaJustaLogo } from './RotaJustaLogo';
 
 export type AdminSupervisionView = 'admin' | 'lojista' | 'entregador';
 export type MerchantWorkspaceTab = 'entregas' | 'vitrine';
@@ -44,19 +45,9 @@ export function Header({
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-200 bg-white/95 backdrop-blur-sm">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:gap-8">
-        {/* Zone 1: Brand Wordmark */}
-        <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 text-white">
-            <Route className="h-4 w-4" aria-hidden="true" />
-          </span>
-          <div>
-            <span className="font-display text-xl font-bold tracking-tight text-zinc-900">
-              RotaJusta
-            </span>
-            <span className="hidden sm:inline ml-2 text-xs text-zinc-400">
-              Porto Alegre · RS
-            </span>
-          </div>
+        {/* Zone 1: Official RotaJusta Brand */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <RotaJustaLogo variant="navbar" />
         </div>
 
         {/* Zone 2: Supervision Tabs ONLY for Admin */}

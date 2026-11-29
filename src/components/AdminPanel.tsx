@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Ban,
+  Bike,
   Camera,
   Check,
   CheckCircle2,
@@ -21,6 +22,7 @@ import {
   Star,
   Store,
   Trash2,
+  Truck,
   User,
   Wallet,
   X,
@@ -63,6 +65,12 @@ import {
   isValidEmail,
 } from '../utils/emailValidation';
 import {
+  extractPhoneDigits,
+  formatLoginPhoneOrAdmin,
+  formatPhoneMask,
+  isValidBrPhone,
+} from '../utils/phoneValidation';
+import {
   formatPickupCode,
   normalizeCodeSearchQuery,
 } from '../utils/pickupCode';
@@ -93,6 +101,7 @@ import {
   PropulsionTag,
 } from './EvBadge';
 import { RatingBadge } from './RatingWidgets';
+import { RotaJustaLogo } from './RotaJustaLogo';
 
 interface AdminPanelProps {
   currentAdminId: string;
@@ -112,8 +121,14 @@ interface AdminPanelProps {
   onConfirmOrderCollected?: (orderId: string) => Promise<void>;
 }
 
-type AdminSectionTab = 'operacao' | 'financeiro' | 'avaliacoes';
-type AdminProfileTypeFilter = 'Todos' | 'PF' | 'PJ' | 'Entregador';
+type AdminSectionTab =
+  | 'cadastros'
+  | 'pedidos'
+  | 'entregadores'
+  | 'financeiro'
+  | 'avaliacoes';
+type AdminCadastrosTypeFilter = 'Todos' | 'PF' | 'PJ';
+type AdminCourierStatusFilter = 'Todos' | 'Online' | ApprovalStatus;
 
 function getProfileCategory(
   profile: Profile
@@ -149,13 +164,16 @@ export function AdminPanel({
   onMarkRepasseDone,
   onConfirmOrderCollected,
 }: AdminPanelProps) {
-  const [adminTab, setAdminTab] = useState<AdminSectionTab>('operacao');
+  const [adminTab, setAdminTab] = useState<AdminSectionTab>('cadastros');
   const [statusFilter, setStatusFilter] = useState<'Todos' | ApprovalStatus>(
     'Todos'
   );
-  const [profileTypeFilter, setProfileTypeFilter] =
-    useState<AdminProfileTypeFilter>('Todos');
+  const [cadastrosTypeFilter, setCadastrosTypeFilter] =
+    useState<AdminCadastrosTypeFilter>('Todos');
   const [profileSearch, setProfileSearch] = useState('');
+  const [courierStatusFilter, setCourierStatusFilter] =
+    useState<AdminCourierStatusFilter>('Todos');
+  const [courierSearch, setCourierSearch] = useState('');
   const [orderSearch, setOrderSearch] = useState('');
   const [orderScopeTab, setOrderScopeTab] = useState<'em_curso' | 'finalizados'>(
     'em_curso'
@@ -304,35 +322,83 @@ export function AdminPanel({
     );
   }, [completedOrders, paymentFilter]);
 
-  const profileCategoryCounts = useMemo(() => {
+  const cadastrosProfiles = useMemo(
+    () =>
+      profiles.filter((p) => {
+        const cat = getProfileCategory(p);
+        return cat === 'pf' || cat === 'pj' || cat === 'admin';
+      }),
+    [profiles]
+  );
+
+  const courierProfiles = useMemo(
+    () =>
+      profiles.filter((p) => getProfileCategory(p) === 'entregador'),
+    [profiles]
+  );
+
+  const pendingCadastrosCount = useMemo(
+    () =>
+      cadastrosProfiles.filter(
+        (p) => p.approvalStatus === 'Aguardando Aprovação'
+      ).length,
+    [cadastrosProfiles]
+  );
+
+  const pendingCouriersCount = useMemo(
+    () =>
+      courierProfiles.filter(
+        (p) => p.approvalStatus === 'Aguardando Aprovação'
+      ).length,
+    [courierProfiles]
+  );
+
+  const cadastrosCategoryCounts = useMemo(() => {
     let pf = 0;
     let pj = 0;
-    let entregador = 0;
-    for (const p of profiles) {
+    for (const p of cadastrosProfiles) {
       const cat = getProfileCategory(p);
       if (cat === 'pf') pf += 1;
       else if (cat === 'pj') pj += 1;
-      else if (cat === 'entregador') entregador += 1;
     }
     return {
-      all: profiles.length,
+      all: cadastrosProfiles.length,
       pf,
       pj,
-      entregador,
     };
-  }, [profiles]);
+  }, [cadastrosProfiles]);
 
-  const statusCounts = useMemo(() => {
+  const cadastrosStatusCounts = useMemo(() => {
     let pending = 0;
     let approved = 0;
     let blocked = 0;
-    for (const p of profiles) {
+    for (const p of cadastrosProfiles) {
       if (p.approvalStatus === 'Aguardando Aprovação') pending += 1;
       else if (p.approvalStatus === 'Aprovado') approved += 1;
       else if (p.approvalStatus === 'Bloqueado') blocked += 1;
     }
-    return { all: profiles.length, pending, approved, blocked };
-  }, [profiles]);
+    return { all: cadastrosProfiles.length, pending, approved, blocked };
+  }, [cadastrosProfiles]);
+
+  const courierStatusCounts = useMemo(() => {
+    let online = 0;
+    let pending = 0;
+    let approved = 0;
+    let blocked = 0;
+    for (const p of courierProfiles) {
+      if (p.approvalStatus === 'Aprovado' && Boolean(p.isOnline)) online += 1;
+      if (p.approvalStatus === 'Aguardando Aprovação') pending += 1;
+      else if (p.approvalStatus === 'Aprovado') approved += 1;
+      else if (p.approvalStatus === 'Bloqueado') blocked += 1;
+    }
+    return {
+      all: courierProfiles.length,
+      online,
+      pending,
+      approved,
+      blocked,
+    };
+  }, [courierProfiles]);
 
   const marketingOptInCount = useMemo(
     () =>
@@ -359,22 +425,19 @@ export function AdminPanel({
     }
   };
 
-  const filteredProfiles = useMemo(() => {
+  const filteredCadastrosProfiles = useMemo(() => {
     const query = profileSearch.trim().toLowerCase();
     const queryDigits = onlyDigits(profileSearch);
 
-    return profiles.filter((p) => {
+    return cadastrosProfiles.filter((p) => {
       if (statusFilter !== 'Todos' && p.approvalStatus !== statusFilter) {
         return false;
       }
 
-      if (profileTypeFilter !== 'Todos') {
+      if (cadastrosTypeFilter !== 'Todos') {
         const cat = getProfileCategory(p);
-        if (profileTypeFilter === 'PF' && cat !== 'pf') return false;
-        if (profileTypeFilter === 'PJ' && cat !== 'pj') return false;
-        if (profileTypeFilter === 'Entregador' && cat !== 'entregador') {
-          return false;
-        }
+        if (cadastrosTypeFilter === 'PF' && cat !== 'pf') return false;
+        if (cadastrosTypeFilter === 'PJ' && cat !== 'pj') return false;
       }
 
       if (query) {
@@ -384,6 +447,7 @@ export function AdminPanel({
           p.name.toLowerCase().includes(query) ||
           (p.businessName || '').toLowerCase().includes(query) ||
           (p.companyLegalName || '').toLowerCase().includes(query) ||
+          (p.businessSegment || '').toLowerCase().includes(query) ||
           (p.email || '').toLowerCase().includes(query) ||
           p.phone.toLowerCase().includes(query);
         const matchesDigits =
@@ -396,7 +460,45 @@ export function AdminPanel({
 
       return true;
     });
-  }, [profiles, statusFilter, profileTypeFilter, profileSearch]);
+  }, [cadastrosProfiles, statusFilter, cadastrosTypeFilter, profileSearch]);
+
+  const filteredCourierProfiles = useMemo(() => {
+    const query = courierSearch.trim().toLowerCase();
+    const queryDigits = onlyDigits(courierSearch);
+
+    return courierProfiles.filter((p) => {
+      if (courierStatusFilter === 'Online') {
+        if (!(p.approvalStatus === 'Aprovado' && Boolean(p.isOnline))) {
+          return false;
+        }
+      } else if (
+        courierStatusFilter !== 'Todos' &&
+        p.approvalStatus !== courierStatusFilter
+      ) {
+        return false;
+      }
+
+      if (query) {
+        const docDigits = onlyDigits(p.documentNumber || p.document || '');
+        const phoneDigits = onlyDigits(p.phone || '');
+        const matchesText =
+          p.name.toLowerCase().includes(query) ||
+          (p.email || '').toLowerCase().includes(query) ||
+          p.phone.toLowerCase().includes(query) ||
+          (p.vehicleType || '').toLowerCase().includes(query) ||
+          (p.vehicleModel || '').toLowerCase().includes(query) ||
+          (p.plate || '').toLowerCase().includes(query);
+        const matchesDigits =
+          queryDigits.length > 0 &&
+          (docDigits.includes(queryDigits) || phoneDigits.includes(queryDigits));
+        if (!matchesText && !matchesDigits) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+  }, [courierProfiles, courierStatusFilter, courierSearch]);
 
   const adminOrderCounts = useMemo(() => {
     let inProgress = 0;
@@ -489,7 +591,11 @@ export function AdminPanel({
   const openEditModal = (profile: Profile) => {
     setEditingProfile(profile);
     setEditName(profile.name || '');
-    setEditPhone(profile.phone || '');
+    setEditPhone(
+      profile.role === 'admin'
+        ? formatLoginPhoneOrAdmin(profile.phone || '')
+        : formatPhoneMask(profile.phone || '') || profile.phone || ''
+    );
     setEditEmail(profile.email || '');
     setEditAcceptsMarketing(Boolean(profile.acceptsMarketing));
     setEditRole(profile.role);
@@ -558,6 +664,16 @@ export function AdminPanel({
 
     if (!editName.trim() || !editPhone.trim()) {
       setEditError('Nome e telefone/usuário de acesso são obrigatórios.');
+      return;
+    }
+
+    if (
+      !(editRole === 'admin' && editPhone.trim().toLowerCase() === 'admin') &&
+      !isValidBrPhone(editPhone)
+    ) {
+      setEditError(
+        'Telefone incompleto ou inválido. Informe DDD + número com 10 ou 11 dígitos (ex.: (51) 99999-0000).'
+      );
       return;
     }
 
@@ -708,20 +824,280 @@ export function AdminPanel({
     return 'Entregador / Motorista (PF)';
   };
 
+  const renderProfileCard = (profile: Profile) => {
+    const category = getProfileCategory(profile);
+    const isPj = category === 'pj';
+    const isPfSolicitante = category === 'pf';
+    const isDriver = category === 'entregador';
+
+    return (
+      <article
+        key={profile.id}
+        className="rounded-xl border border-zinc-200 bg-white p-5 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between"
+      >
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <CourierAvatar
+              name={profile.businessName || profile.name}
+              avatarUrl={profile.avatarUrl}
+              variant={isPj ? 'store' : 'person'}
+              size="md"
+            />
+            <h3 className="font-display text-base font-semibold text-zinc-900">
+              {profile.businessName || profile.name}
+            </h3>
+            <RatingBadge avg={profile.ratingAvg} count={profile.ratingCount} />
+            {isPfSolicitante && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800">
+                <User className="h-3 w-3" aria-hidden="true" />
+                <span>Pessoa Física (PF)</span>
+              </span>
+            )}
+            {isPj && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-sky-800">
+                <Store className="h-3 w-3" aria-hidden="true" />
+                <span>Lojista / Empresa (PJ)</span>
+              </span>
+            )}
+            {isDriver && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                <span>Entregador / Motorista (PF)</span>
+              </span>
+            )}
+            {category === 'admin' && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-zinc-900 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                <span>Admin</span>
+              </span>
+            )}
+            <ApprovalStatusBadge status={profile.approvalStatus} />
+            {isDriver && profile.approvalStatus === 'Aprovado' && (
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                  profile.isOnline
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-zinc-200 bg-zinc-100 text-zinc-600'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    profile.isOnline ? 'bg-emerald-500' : 'bg-zinc-400'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{profile.isOnline ? 'ONLINE' : 'OFFLINE'}</span>
+              </span>
+            )}
+            {profile.propulsion && (
+              <PropulsionTag propulsion={profile.propulsion} />
+            )}
+            {profile.acceptsMarketing ? (
+              <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                <MailCheck className="h-3 w-3" aria-hidden="true" />
+                <span>Recebe e-mails</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-500">
+                <Mail className="h-3 w-3" aria-hidden="true" />
+                <span>Não optou</span>
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-x-6 gap-y-1 text-xs text-zinc-600 sm:grid-cols-2 lg:grid-cols-3">
+            <p>
+              <span className="text-zinc-400">Perfil:</span>{' '}
+              <strong className="font-medium text-zinc-800">
+                {roleLabel(profile)}
+              </strong>
+            </p>
+            <p>
+              <span className="text-zinc-400">Responsável:</span>{' '}
+              <span className="text-zinc-800">{profile.name}</span>
+            </p>
+            <p>
+              <span className="text-zinc-400">
+                {isPj ? 'CNPJ (PJ):' : 'CPF (PF):'}
+              </span>{' '}
+              <span className="font-mono text-zinc-800 tabular-nums">
+                {formatCpfOrCnpj(
+                  profile.documentNumber || profile.document,
+                  isPj ? 'PJ' : 'PF'
+                ) || 'Não informado'}
+              </span>
+            </p>
+            {isPj && profile.companyLegalName && (
+              <p>
+                <span className="text-zinc-400">Razão Social:</span>{' '}
+                <span className="text-zinc-800">{profile.companyLegalName}</span>
+              </p>
+            )}
+            {profile.businessSegment && (
+              <p>
+                <span className="text-zinc-400">Segmento:</span>{' '}
+                <span className="font-medium text-emerald-800">
+                  {profile.businessSegment}
+                </span>
+              </p>
+            )}
+            <p>
+              <span className="text-zinc-400">Telefone:</span>{' '}
+              <span className="font-mono text-zinc-800">{profile.phone}</span>
+            </p>
+            <p>
+              <span className="text-zinc-400">E-mail:</span>{' '}
+              <span className="text-zinc-800">
+                {profile.email || 'Não informado'}
+              </span>
+            </p>
+            <p>
+              <span className="text-zinc-400">Bairro POA:</span>{' '}
+              <span className="text-zinc-800">{profile.neighborhood}</span>
+            </p>
+            <p>
+              <span className="text-zinc-400">Cadastro:</span>{' '}
+              <span className="font-mono text-zinc-800 tabular-nums">
+                {formatDateTimeBR(profile.createdAt)}
+              </span>
+            </p>
+
+            {profile.vehicleType && (
+              <p>
+                <span className="text-zinc-400">Veículo:</span>{' '}
+                <span className="text-zinc-800">
+                  {profile.vehicleType}
+                  {formatVehicleModelAndColor(
+                    profile.vehicleModel,
+                    profile.vehicleColor
+                  )
+                    ? ` — ${formatVehicleModelAndColor(
+                        profile.vehicleModel,
+                        profile.vehicleColor
+                      )}`
+                    : ''}
+                </span>
+              </p>
+            )}
+
+            {isDriver && (
+              <div className="flex items-center gap-1.5">
+                <span className="text-zinc-400">Placa:</span>
+                {profile.vehicleType === 'Bike' ? (
+                  <span className="text-zinc-800 font-medium">
+                    Bicicleta (não exigida)
+                  </span>
+                ) : (
+                  <VehiclePlateBadge plate={profile.plate} compact />
+                )}
+              </div>
+            )}
+
+            {isDriver && (
+              <p>
+                <span className="text-zinc-400">CNH / EAR:</span>{' '}
+                <span className="font-mono text-zinc-800">
+                  {profile.cnhNumber || 'Não informada'}
+                </span>{' '}
+                ·{' '}
+                <span
+                  className={
+                    profile.hasEar
+                      ? 'font-semibold text-emerald-700'
+                      : 'text-zinc-600'
+                  }
+                >
+                  {profile.hasEar ? 'EAR Confirmado' : 'Sem EAR'}
+                </span>
+              </p>
+            )}
+
+            {profile.pixKey && (
+              <p>
+                <span className="text-zinc-400">Chave Pix:</span>{' '}
+                <span className="font-mono text-zinc-800">
+                  {profile.pixKey}
+                </span>
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* View Details + Approval / Block + Edit & Delete Actions */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setViewingProfile(profile)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-100 whitespace-nowrap"
+          >
+            <Eye className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
+            <span>Detalhes</span>
+          </button>
+          {profile.approvalStatus !== 'Aprovado' && (
+            <button
+              type="button"
+              onClick={() => onUpdateApproval(profile.id, 'Aprovado')}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap"
+            >
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Aprovar</span>
+            </button>
+          )}
+          {profile.approvalStatus !== 'Bloqueado' &&
+            profile.id !== currentAdminId && (
+              <button
+                type="button"
+                onClick={() => onUpdateApproval(profile.id, 'Bloqueado')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-800 transition-colors hover:bg-amber-100 whitespace-nowrap"
+              >
+                <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Bloquear</span>
+              </button>
+            )}
+          <button
+            type="button"
+            onClick={() => openEditModal(profile)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 whitespace-nowrap"
+          >
+            <Pencil className="h-3.5 w-3.5 text-zinc-600" aria-hidden="true" />
+            <span>Editar</span>
+          </button>
+          {profile.id === currentAdminId ? (
+            <span
+              title="Não é possível excluir o próprio usuário Admin logado"
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-100 px-3 py-2 text-[11px] font-medium text-zinc-400 whitespace-nowrap cursor-not-allowed"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Protegido</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setDeleteError(null);
+                setDeletingProfile(profile);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 whitespace-nowrap"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Excluir</span>
+            </button>
+          )}
+        </div>
+      </article>
+    );
+  };
+
   return (
     <div className="space-y-8">
-      {/* Header & Reset Demo Action */}
+      {/* Header & Official Brand */}
       <section className="flex flex-col gap-4 border-b border-zinc-200 pb-6 sm:flex-row sm:items-end sm:justify-between">
-        <div className="space-y-1.5">
-          <p className="text-xs font-medium text-emerald-700">
-            Governança e Operações · Porto Alegre
-          </p>
+        <div className="space-y-2">
+          <RotaJustaLogo variant="navbar" />
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-zinc-900">
-            Admin (Gestão &amp; Aprovações)
+            Painel Administrativo
           </h1>
           <p className="text-sm text-zinc-600 max-w-2xl">
-            Gerencie usuários Pessoa Física (PF), Lojistas (PJ) e Entregadores /
-            Motoristas com todos os dados de CPF/CNPJ, veículo e aprovações.
+            Seções organizadas por área para aprovações de cadastros PF/PJ,
+            pedidos em curso, entregadores, financeiro e avaliações.
           </p>
         </div>
 
@@ -752,37 +1128,101 @@ export function AdminPanel({
         </div>
       </section>
 
-      {/* Section Switcher: Aprovações & Pedidos vs Financeiro & Repasses */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-zinc-200 pb-4">
+      {/* Organized Top-Level Admin Tabs */}
+      <div
+        role="tablist"
+        aria-label="Seções do Painel Administrativo"
+        className="flex flex-wrap items-center gap-2 border-b border-zinc-200 pb-4"
+      >
         <button
           type="button"
-          onClick={() => setAdminTab('operacao')}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
-            adminTab === 'operacao'
+          role="tab"
+          aria-selected={adminTab === 'cadastros'}
+          onClick={() => setAdminTab('cadastros')}
+          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+            adminTab === 'cadastros'
               ? 'bg-zinc-900 text-white'
               : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
           }`}
         >
           <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Aprovações e Pedidos</span>
-          {pendingProfiles.length > 0 && (
+          <span>Cadastros PF/PJ e Aprovações</span>
+          {pendingCadastrosCount > 0 && (
             <span className="rounded bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-              {pendingProfiles.length}
+              {pendingCadastrosCount}
             </span>
           )}
         </button>
 
         <button
           type="button"
+          role="tab"
+          aria-selected={adminTab === 'pedidos'}
+          onClick={() => setAdminTab('pedidos')}
+          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+            adminTab === 'pedidos'
+              ? 'bg-zinc-900 text-white'
+              : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+          }`}
+        >
+          <Truck className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Pedidos / Entregas</span>
+          {adminOrderCounts.inProgress > 0 && (
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                adminTab === 'pedidos'
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-zinc-100 text-zinc-800'
+              }`}
+            >
+              {adminOrderCounts.inProgress}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminTab === 'entregadores'}
+          onClick={() => setAdminTab('entregadores')}
+          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+            adminTab === 'entregadores'
+              ? 'bg-zinc-900 text-white'
+              : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+          }`}
+        >
+          <Bike className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Entregadores</span>
+          {pendingCouriersCount > 0 ? (
+            <span className="rounded bg-amber-500 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+              {pendingCouriersCount}
+            </span>
+          ) : (
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                adminTab === 'entregadores'
+                  ? 'bg-white/15 text-zinc-200'
+                  : 'bg-zinc-100 text-zinc-700'
+              }`}
+            >
+              {courierProfiles.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminTab === 'financeiro'}
           onClick={() => setAdminTab('financeiro')}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
             adminTab === 'financeiro'
               ? 'bg-emerald-600 text-white'
               : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
           }`}
         >
           <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Financeiro & Repasses</span>
+          <span>Financeiro &amp; Repasses</span>
           {financialSummary.pendingCount > 0 && (
             <span
               className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
@@ -798,8 +1238,10 @@ export function AdminPanel({
 
         <button
           type="button"
+          role="tab"
+          aria-selected={adminTab === 'avaliacoes'}
           onClick={() => setAdminTab('avaliacoes')}
-          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
             adminTab === 'avaliacoes'
               ? 'bg-amber-500 text-white'
               : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
@@ -1304,133 +1746,234 @@ export function AdminPanel({
             )}
           </section>
         </div>
-      ) : (
-        <>
+      ) : adminTab === 'cadastros' ? (
+        /* TAB: Cadastros PF/PJ e Aprovações */
+        <section className="space-y-4">
+          {pendingCouriersCount > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <span>
+                Há{' '}
+                <strong className="font-mono">{pendingCouriersCount}</strong>{' '}
+                entregador(es) aguardando aprovação na aba{' '}
+                <strong>Entregadores</strong>.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminTab('entregadores');
+                  setCourierStatusFilter('Aguardando Aprovação');
+                }}
+                className="self-start sm:self-auto rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
+              >
+                Revisar Entregadores Pendentes →
+              </button>
+            </div>
+          )}
 
-      {/* Approval Queue & All Profiles */}
-      <section className="space-y-4">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-          <div>
-            <h2 className="font-display text-xl font-semibold text-zinc-900">
-              Gestão de Usuários e Aprovações
-            </h2>
-            <p className="text-xs text-zinc-500">
-              Visualize, filtre, edite ou exclua cadastros de Pessoa Física (PF),
-              Lojistas (PJ) e Entregadores / Motoristas.
-            </p>
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+            <div>
+              <h2 className="font-display text-xl font-semibold text-zinc-900">
+                Cadastros PF/PJ e Aprovações
+              </h2>
+              <p className="text-xs text-zinc-500">
+                Aprove contas Pessoa Jurídica (PJ/CNPJ) para liberar a vitrine local e gerencie contas Pessoa Física (PF).
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <button
+                type="button"
+                onClick={handleExportAuthorizedEmails}
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Exportar Lista de E-mails Autorizados (CSV)</span>
+                <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-emerald-700 border border-emerald-200">
+                  {marketingOptInCount}
+                </span>
+              </button>
+
+              <div className="relative w-full sm:w-72">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={profileSearch}
+                  onChange={(e) => setProfileSearch(e.target.value)}
+                  placeholder="Buscar por nome, loja, e-mail, CPF, CNPJ..."
+                  className="w-full rounded-lg border border-zinc-300 bg-white pl-8 pr-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+                />
+              </div>
+            </div>
           </div>
 
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <button
-              type="button"
-              onClick={handleExportAuthorizedEmails}
-              className="inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 whitespace-nowrap"
+          {exportCsvFeedback && (
+            <div
+              className={`flex items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium ${
+                exportCsvFeedback.type === 'ok'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                  : 'border-amber-200 bg-amber-50 text-amber-800'
+              }`}
             >
-              <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Exportar Lista de E-mails Autorizados (CSV)</span>
-              <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-emerald-700 border border-emerald-200">
-                {marketingOptInCount}
-              </span>
-            </button>
+              <span>{exportCsvFeedback.text}</span>
+              <button
+                type="button"
+                onClick={() => setExportCsvFeedback(null)}
+                aria-label="Fechar aviso de exportação"
+                className="rounded p-0.5 hover:bg-black/5"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
 
-            <div className="relative w-full sm:w-72">
+          {/* PF / PJ Filter + Approval Status Filter */}
+          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1 overflow-x-auto">
+              {(
+                [
+                  {
+                    value: 'Todos',
+                    label: `Todos PF/PJ (${cadastrosCategoryCounts.all})`,
+                  },
+                  {
+                    value: 'PJ',
+                    label: `Lojistas / PJ (${cadastrosCategoryCounts.pj})`,
+                  },
+                  {
+                    value: 'PF',
+                    label: `Pessoa Física / PF (${cadastrosCategoryCounts.pf})`,
+                  },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.value}
+                  type="button"
+                  onClick={() => setCadastrosTypeFilter(tab.value)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    cadastrosTypeFilter === tab.value
+                      ? 'bg-zinc-900 text-white shadow-xs font-semibold'
+                      : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1 overflow-x-auto">
+              {(
+                [
+                  { value: 'Todos', label: `Todos (${cadastrosStatusCounts.all})` },
+                  {
+                    value: 'Aguardando Aprovação',
+                    label: `Pendentes (${cadastrosStatusCounts.pending})`,
+                  },
+                  {
+                    value: 'Aprovado',
+                    label: `Aprovados (${cadastrosStatusCounts.approved})`,
+                  },
+                  {
+                    value: 'Bloqueado',
+                    label: `Bloqueados (${cadastrosStatusCounts.blocked})`,
+                  },
+                ] as const
+              ).map((st) => (
+                <button
+                  key={st.value}
+                  type="button"
+                  onClick={() => setStatusFilter(st.value)}
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    statusFilter === st.value
+                      ? 'bg-white text-zinc-900 shadow-xs font-semibold'
+                      : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {filteredCadastrosProfiles.length === 0 ? (
+            <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center space-y-2">
+              <ShieldCheck
+                className="mx-auto h-8 w-8 text-emerald-600"
+                aria-hidden="true"
+              />
+              <p className="text-sm font-medium text-zinc-900">
+                Nenhum cadastro PF/PJ encontrado para os filtros selecionados.
+              </p>
+              <p className="text-xs text-zinc-500">
+                Ajuste o filtro de tipo de pessoa, status ou busca para visualizar outros cadastros.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4">
+              {filteredCadastrosProfiles.map((profile) =>
+                renderProfileCard(profile)
+              )}
+            </div>
+          )}
+        </section>
+      ) : adminTab === 'entregadores' ? (
+        /* TAB: Entregadores e Motoristas */
+        <section className="space-y-4">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+            <div>
+              <h2 className="font-display text-xl font-semibold text-zinc-900">
+                Entregadores e Motoristas
+              </h2>
+              <p className="text-xs text-zinc-500">
+                Aprove novos condutores, acompanhe disponibilidade ONLINE/OFFLINE, placas, veículos e CNH/EAR.
+              </p>
+            </div>
+
+            <div className="relative w-full lg:w-80">
               <Search
                 className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
                 aria-hidden="true"
               />
               <input
-                type="text"
-                value={profileSearch}
-                onChange={(e) => setProfileSearch(e.target.value)}
-                placeholder="Buscar por nome, e-mail, CPF, CNPJ ou telefone..."
+                type="search"
+                value={courierSearch}
+                onChange={(e) => setCourierSearch(e.target.value)}
+                placeholder="Buscar entregador, veículo, placa ou CPF..."
                 className="w-full rounded-lg border border-zinc-300 bg-white pl-8 pr-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
               />
             </div>
           </div>
-        </div>
 
-        {exportCsvFeedback && (
-          <div
-            className={`flex items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium ${
-              exportCsvFeedback.type === 'ok'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-amber-200 bg-amber-50 text-amber-800'
-            }`}
-          >
-            <span>{exportCsvFeedback.text}</span>
-            <button
-              type="button"
-              onClick={() => setExportCsvFeedback(null)}
-              aria-label="Fechar aviso de exportação"
-              className="rounded p-0.5 hover:bg-black/5"
-            >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </div>
-        )}
-
-        {/* Dedicated Profile Type Filter + Status Filter */}
-        <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1 overflow-x-auto">
+          <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1 overflow-x-auto w-fit max-w-full">
             {(
               [
-                {
-                  value: 'Todos',
-                  label: `Todos (${profileCategoryCounts.all})`,
-                },
-                {
-                  value: 'PF',
-                  label: `Pessoa Física (PF) (${profileCategoryCounts.pf})`,
-                },
-                {
-                  value: 'PJ',
-                  label: `Lojistas / PJ (${profileCategoryCounts.pj})`,
-                },
-                {
-                  value: 'Entregador',
-                  label: `Entregadores / Motoristas (${profileCategoryCounts.entregador})`,
-                },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.value}
-                type="button"
-                onClick={() => setProfileTypeFilter(tab.value)}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  profileTypeFilter === tab.value
-                    ? 'bg-zinc-900 text-white shadow-xs font-semibold'
-                    : 'text-zinc-600 hover:text-zinc-900'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1 overflow-x-auto">
-            {(
-              [
-                { value: 'Todos', label: `Todos (${statusCounts.all})` },
+                { value: 'Todos', label: `Todos (${courierStatusCounts.all})` },
                 {
                   value: 'Aguardando Aprovação',
-                  label: `Pendentes (${statusCounts.pending})`,
+                  label: `Pendentes (${courierStatusCounts.pending})`,
+                },
+                {
+                  value: 'Online',
+                  label: `Online Agora (${courierStatusCounts.online})`,
                 },
                 {
                   value: 'Aprovado',
-                  label: `Aprovados (${statusCounts.approved})`,
+                  label: `Aprovados (${courierStatusCounts.approved})`,
                 },
                 {
                   value: 'Bloqueado',
-                  label: `Bloqueados (${statusCounts.blocked})`,
+                  label: `Bloqueados (${courierStatusCounts.blocked})`,
                 },
               ] as const
             ).map((st) => (
               <button
                 key={st.value}
                 type="button"
-                onClick={() => setStatusFilter(st.value)}
+                onClick={() => setCourierStatusFilter(st.value)}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  statusFilter === st.value
+                  courierStatusFilter === st.value
                     ? 'bg-white text-zinc-900 shadow-xs font-semibold'
                     : 'text-zinc-600 hover:text-zinc-900'
                 }`}
@@ -1439,297 +1982,31 @@ export function AdminPanel({
               </button>
             ))}
           </div>
-        </div>
 
-        {filteredProfiles.length === 0 ? (
-          <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center space-y-2">
-            <ShieldCheck
-              className="mx-auto h-8 w-8 text-emerald-600"
-              aria-hidden="true"
-            />
-            <p className="text-sm font-medium text-zinc-900">
-              Nenhum usuário encontrado para os filtros selecionados.
-            </p>
-            <p className="text-xs text-zinc-500">
-              Ajuste o filtro de tipo de perfil, status ou busca para visualizar
-              outros cadastros.
-            </p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-4">
-            {filteredProfiles.map((profile) => {
-              const category = getProfileCategory(profile);
-              const isPj = category === 'pj';
-              const isPfSolicitante = category === 'pf';
-              const isDriver = category === 'entregador';
-
-              return (
-              <article
-                key={profile.id}
-                className="rounded-xl border border-zinc-200 bg-white p-5 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between"
-              >
-                <div className="space-y-2.5">
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <CourierAvatar
-                      name={profile.businessName || profile.name}
-                      avatarUrl={profile.avatarUrl}
-                      variant={isPj ? 'store' : 'person'}
-                      size="md"
-                    />
-                    <h3 className="font-display text-base font-semibold text-zinc-900">
-                      {profile.businessName || profile.name}
-                    </h3>
-                    <RatingBadge
-                      avg={profile.ratingAvg}
-                      count={profile.ratingCount}
-                    />
-                    {isPfSolicitante && (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800">
-                        <User className="h-3 w-3" aria-hidden="true" />
-                        <span>Pessoa Física (PF)</span>
-                      </span>
-                    )}
-                    {isPj && (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-semibold text-sky-800">
-                        <Store className="h-3 w-3" aria-hidden="true" />
-                        <span>Lojista / Empresa (PJ)</span>
-                      </span>
-                    )}
-                    {isDriver && (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
-                        <span>Entregador / Motorista (PF)</span>
-                      </span>
-                    )}
-                    {category === 'admin' && (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-zinc-900 px-2.5 py-0.5 text-[11px] font-semibold text-white">
-                        <span>Admin</span>
-                      </span>
-                    )}
-                    <ApprovalStatusBadge status={profile.approvalStatus} />
-                    {isDriver &&
-                      profile.approvalStatus === 'Aprovado' && (
-                        <span
-                          className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
-                            profile.isOnline
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                              : 'border-zinc-200 bg-zinc-100 text-zinc-600'
-                          }`}
-                        >
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              profile.isOnline ? 'bg-emerald-500' : 'bg-zinc-400'
-                            }`}
-                            aria-hidden="true"
-                          />
-                          <span>{profile.isOnline ? 'ONLINE' : 'OFFLINE'}</span>
-                        </span>
-                      )}
-                    {profile.propulsion && (
-                      <PropulsionTag propulsion={profile.propulsion} />
-                    )}
-                    {profile.acceptsMarketing ? (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-                        <MailCheck className="h-3 w-3" aria-hidden="true" />
-                        <span>Recebe e-mails</span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-500">
-                        <Mail className="h-3 w-3" aria-hidden="true" />
-                        <span>Não optou</span>
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-x-6 gap-y-1 text-xs text-zinc-600 sm:grid-cols-2 lg:grid-cols-3">
-                    <p>
-                      <span className="text-zinc-400">Perfil:</span>{' '}
-                      <strong className="font-medium text-zinc-800">
-                        {roleLabel(profile)}
-                      </strong>
-                    </p>
-                    <p>
-                      <span className="text-zinc-400">Responsável:</span>{' '}
-                      <span className="text-zinc-800">{profile.name}</span>
-                    </p>
-                    <p>
-                      <span className="text-zinc-400">
-                        {isPj ? 'CNPJ (PJ):' : 'CPF (PF):'}
-                      </span>{' '}
-                      <span className="font-mono text-zinc-800 tabular-nums">
-                        {formatCpfOrCnpj(
-                          profile.documentNumber || profile.document,
-                          isPj ? 'PJ' : 'PF'
-                        ) || 'Não informado'}
-                      </span>
-                    </p>
-                    {isPj && profile.companyLegalName && (
-                      <p>
-                        <span className="text-zinc-400">Razão Social:</span>{' '}
-                        <span className="text-zinc-800">
-                          {profile.companyLegalName}
-                        </span>
-                      </p>
-                    )}
-                    {profile.businessSegment && (
-                      <p>
-                        <span className="text-zinc-400">Segmento:</span>{' '}
-                        <span className="font-medium text-emerald-800">
-                          {profile.businessSegment}
-                        </span>
-                      </p>
-                    )}
-                    <p>
-                      <span className="text-zinc-400">Telefone:</span>{' '}
-                      <span className="font-mono text-zinc-800">{profile.phone}</span>
-                    </p>
-                    <p>
-                      <span className="text-zinc-400">E-mail:</span>{' '}
-                      <span className="text-zinc-800">
-                        {profile.email || 'Não informado'}
-                      </span>
-                    </p>
-                    <p>
-                      <span className="text-zinc-400">Bairro POA:</span>{' '}
-                      <span className="text-zinc-800">{profile.neighborhood}</span>
-                    </p>
-                    <p>
-                      <span className="text-zinc-400">Cadastro:</span>{' '}
-                      <span className="font-mono text-zinc-800 tabular-nums">
-                        {formatDateTimeBR(profile.createdAt)}
-                      </span>
-                    </p>
-
-                    {profile.vehicleType && (
-                      <p>
-                        <span className="text-zinc-400">Veículo:</span>{' '}
-                        <span className="text-zinc-800">
-                          {profile.vehicleType}
-                          {formatVehicleModelAndColor(
-                            profile.vehicleModel,
-                            profile.vehicleColor
-                          )
-                            ? ` — ${formatVehicleModelAndColor(
-                                profile.vehicleModel,
-                                profile.vehicleColor
-                              )}`
-                            : ''}
-                        </span>
-                      </p>
-                    )}
-
-                    {isDriver && (
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-zinc-400">Placa:</span>
-                        {profile.vehicleType === 'Bike' ? (
-                          <span className="text-zinc-800 font-medium">
-                            Bicicleta (não exigida)
-                          </span>
-                        ) : (
-                          <VehiclePlateBadge plate={profile.plate} compact />
-                        )}
-                      </div>
-                    )}
-
-                    {isDriver && (
-                      <p>
-                        <span className="text-zinc-400">CNH / EAR:</span>{' '}
-                        <span className="font-mono text-zinc-800">
-                          {profile.cnhNumber || 'Não informada'}
-                        </span>{' '}
-                        ·{' '}
-                        <span
-                          className={
-                            profile.hasEar
-                              ? 'font-semibold text-emerald-700'
-                              : 'text-zinc-600'
-                          }
-                        >
-                          {profile.hasEar ? 'EAR Confirmado' : 'Sem EAR'}
-                        </span>
-                      </p>
-                    )}
-
-                    {profile.pixKey && (
-                      <p>
-                        <span className="text-zinc-400">Chave Pix:</span>{' '}
-                        <span className="font-mono text-zinc-800">
-                          {profile.pixKey}
-                        </span>
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                {/* View Details + Approval / Block + Edit & Delete Actions */}
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setViewingProfile(profile)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-100 whitespace-nowrap"
-                  >
-                    <Eye className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
-                    <span>Detalhes</span>
-                  </button>
-                  {profile.approvalStatus !== 'Aprovado' && (
-                    <button
-                      type="button"
-                      onClick={() => onUpdateApproval(profile.id, 'Aprovado')}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap"
-                    >
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Aprovar</span>
-                    </button>
-                  )}
-                  {profile.approvalStatus !== 'Bloqueado' &&
-                    profile.id !== currentAdminId && (
-                      <button
-                        type="button"
-                        onClick={() => onUpdateApproval(profile.id, 'Bloqueado')}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-800 transition-colors hover:bg-amber-100 whitespace-nowrap"
-                      >
-                        <Ban className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Bloquear</span>
-                      </button>
-                    )}
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(profile)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 whitespace-nowrap"
-                  >
-                    <Pencil className="h-3.5 w-3.5 text-zinc-600" aria-hidden="true" />
-                    <span>Editar</span>
-                  </button>
-                  {profile.id === currentAdminId ? (
-                    <span
-                      title="Não é possível excluir o próprio usuário Admin logado"
-                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-zinc-100 px-3 py-2 text-[11px] font-medium text-zinc-400 whitespace-nowrap cursor-not-allowed"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Protegido</span>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDeleteError(null);
-                        setDeletingProfile(profile);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 whitespace-nowrap"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Excluir</span>
-                    </button>
-                  )}
-                </div>
-              </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
-
-      {/* Active & Finished Orders Overview in Porto Alegre */}
-      <section className="space-y-4">
+          {filteredCourierProfiles.length === 0 ? (
+            <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center space-y-2">
+              <Bike
+                className="mx-auto h-8 w-8 text-emerald-600"
+                aria-hidden="true"
+              />
+              <p className="text-sm font-medium text-zinc-900">
+                Nenhum entregador encontrado para os filtros selecionados.
+              </p>
+              <p className="text-xs text-zinc-500">
+                Ajuste o filtro ou a busca para visualizar os entregadores cadastrados.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4">
+              {filteredCourierProfiles.map((profile) =>
+                renderProfileCard(profile)
+              )}
+            </div>
+          )}
+        </section>
+      ) : (
+        /* TAB: Pedidos / Entregas */
+        <section className="space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
           <div className="space-y-2">
             <div>
@@ -2015,7 +2292,6 @@ export function AdminPanel({
           </div>
         )}
       </section>
-        </>
       )}
 
       {/* Modal de Edição Completa de Usuário (Admin) */}
@@ -2077,12 +2353,37 @@ export function AdminPanel({
                     Telefone / Usuário de Login
                   </label>
                   <input
-                    type="text"
+                    type={editRole === 'admin' ? 'text' : 'tel'}
+                    inputMode={editRole === 'admin' ? 'text' : 'numeric'}
+                    maxLength={15}
                     required
                     value={editPhone}
-                    onChange={(e) => setEditPhone(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-sm text-zinc-900 focus:border-emerald-600 focus:outline-none"
+                    onChange={(e) =>
+                      setEditPhone(
+                        editRole === 'admin'
+                          ? formatLoginPhoneOrAdmin(e.target.value)
+                          : formatPhoneMask(e.target.value)
+                      )
+                    }
+                    placeholder={
+                      editRole === 'admin'
+                        ? '(51) 99999-0000 ou admin'
+                        : '(51) 99999-0000'
+                    }
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-sm text-zinc-900 placeholder:font-sans focus:border-emerald-600 focus:outline-none"
                   />
+                  {editPhone.trim().length > 0 &&
+                    !(
+                      editRole === 'admin' &&
+                      (editPhone.trim().toLowerCase() === 'admin' ||
+                        /^[a-z]+$/.test(editPhone.trim().toLowerCase()))
+                    ) &&
+                    extractPhoneDigits(editPhone).length > 0 &&
+                    !isValidBrPhone(editPhone) && (
+                      <p className="mt-1 text-[11px] font-medium text-amber-700">
+                        Informe DDD + número completo (10 ou 11 dígitos).
+                      </p>
+                    )}
                 </div>
 
                 <div>

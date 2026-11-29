@@ -9,7 +9,6 @@ import {
   MapPin,
   Minus,
   Plus,
-  Route,
   Search,
   ShoppingBag,
   Store,
@@ -59,6 +58,12 @@ import { CourierAvatar } from './CourierAvatar';
 import { PixQrCodeSettlement } from './PixQrCodeSettlement';
 import { ProductImageGallery } from './ProductImageGallery';
 import { RatingBadge } from './RatingWidgets';
+import { RotaJustaLogo } from './RotaJustaLogo';
+import {
+  extractPhoneDigits,
+  formatPhoneMask,
+  isValidBrPhone,
+} from '../utils/phoneValidation';
 
 export interface EcommerceCatalogSelection {
   store: PublicActiveStorefrontListing;
@@ -547,6 +552,12 @@ export function EcommerceCatalogPage({
       setCheckoutError('Informe seu nome completo para a entrega.');
       return;
     }
+    if (customerPhone.trim() && !isValidBrPhone(customerPhone)) {
+      setCheckoutError(
+        'Informe um WhatsApp válido com DDD (10 ou 11 dígitos, ex.: (51) 99999-0000) ou deixe em branco.'
+      );
+      return;
+    }
     if (!destAddr.street.trim()) {
       setCheckoutError(
         'Informe o CEP ou a rua e número de entrega em Porto Alegre.'
@@ -704,12 +715,9 @@ export function EcommerceCatalogPage({
             <button
               type="button"
               onClick={onBackToLanding}
-              className="inline-flex items-center gap-2 font-display text-base sm:text-lg font-bold tracking-tight text-zinc-950 whitespace-nowrap shrink-0"
+              className="inline-flex items-center shrink-0"
             >
-              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-white shrink-0">
-                <Route className="h-3.5 w-3.5" aria-hidden="true" />
-              </span>
-              <span>RotaJusta</span>
+              <RotaJustaLogo variant="navbar" />
             </button>
           </div>
 
@@ -747,6 +755,9 @@ export function EcommerceCatalogPage({
       <main className="flex-1 mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 sm:py-10 space-y-6">
         {/* Hero compacto do Catálogo Completo + Barra de Busca + Filtros por Segmento */}
         <section className="rounded-2xl border border-zinc-200 bg-white p-5 sm:p-6 space-y-5">
+          <div className="flex justify-center">
+            <RotaJustaLogo variant="hero" />
+          </div>
           <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
             <div className="space-y-1.5 max-w-2xl">
               <p className="text-xs font-semibold text-emerald-700">
@@ -1464,11 +1475,21 @@ export function EcommerceCatalogPage({
                         <input
                           id="catalog-checkout-phone"
                           type="tel"
+                          inputMode="numeric"
+                          maxLength={15}
                           value={customerPhone}
-                          onChange={(e) => setCustomerPhone(e.target.value)}
+                          onChange={(e) =>
+                            setCustomerPhone(formatPhoneMask(e.target.value))
+                          }
                           placeholder="(51) 99999-0000"
-                          className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-emerald-600 focus:outline-none"
+                          className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 placeholder:font-sans focus:border-emerald-600 focus:outline-none"
                         />
+                        {extractPhoneDigits(customerPhone).length > 0 &&
+                          !isValidBrPhone(customerPhone) && (
+                            <p className="mt-1 text-[10px] font-medium text-amber-700">
+                              Digite DDD + número (10 ou 11 dígitos).
+                            </p>
+                          )}
                       </div>
                     </div>
 
