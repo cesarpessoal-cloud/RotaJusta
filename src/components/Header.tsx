@@ -6,7 +6,7 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { RotaJustaLogo } from './RotaJustaLogo';
 
 export type AdminSupervisionView = 'admin' | 'lojista' | 'entregador';
-export type MerchantWorkspaceTab = 'entregas' | 'vitrine';
+export type MerchantWorkspaceTab = 'entregas' | 'vitrine' | 'veiculos';
 
 interface HeaderProps {
   currentUser: Profile;

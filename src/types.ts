@@ -64,6 +64,32 @@ export interface FreightDetails {
   cargoSize: CargoSize;
   includeHelper: boolean;
   accessNote: string;
+  selectedFleetVehicleId?: string;
+  selectedFleetCompanyId?: string;
+  selectedFleetCompanyName?: string;
+  selectedFleetVehicleLabel?: string;
+  selectedFleetCostPerKm?: number;
+  selectedFleetBaseFee?: number;
+}
+
+export type PjFleetVehicleCategory =
+  | 'Utilitário / Fiorino'
+  | 'VUC / HR'
+  | 'Caminhão Baú'
+  | 'Moto'
+  | 'Carro / Passeio';
+
+export interface PjFleetVehicle {
+  id: string;
+  profileId?: string;
+  category: PjFleetVehicleCategory;
+  model: string;
+  capacityDescription: string;
+  costPerKm: number;
+  baseFee?: number;
+  active: boolean;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface StoreProduct {
@@ -90,6 +116,7 @@ export interface MerchantStorefrontConfig {
   storeLat?: number;
   storeLng?: number;
   products: StoreProduct[];
+  fleetVehicles?: PjFleetVehicle[];
 }
 
 export interface StorefrontOrderItemSummary {

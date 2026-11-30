@@ -15,6 +15,7 @@ import {
   PickupSchedule,
   PickupScheduleMode,
   PixPaymentMethod,
+  PjFleetVehicle,
   Profile,
   PropulsionType,
   Rating,
@@ -707,6 +708,32 @@ function normalizeOrderFromRows(
 
   const extractedStorefrontOrder = decodeStorefrontOrderTag(rawSource);
 
+  let extractedFleetMeta:
+    | {
+        vid?: string;
+        cid?: string;
+        cname?: string;
+        vlabel?: string;
+        cpk?: number;
+        bfee?: number;
+      }
+    | undefined;
+  const fltMatch = rawSource.match(/\[FLT:([^\]]+)\]/);
+  if (fltMatch) {
+    try {
+      extractedFleetMeta = JSON.parse(decodeURIComponent(fltMatch[1])) as {
+        vid?: string;
+        cid?: string;
+        cname?: string;
+        vlabel?: string;
+        cpk?: number;
+        bfee?: number;
+      };
+    } catch {
+      extractedFleetMeta = undefined;
+    }
+  }
+
   const cleanMerchantName =
     rawSource
       .replace(/\s*\[PIX:(?:plataforma|direto)\]/g, '')
@@ -718,6 +745,7 @@ function normalizeOrderFromRows(
       .replace(/\s*\[AVISO:[^\]]*\]/g, '')
       .replace(/\s*\[EVT:[^\]]*\]/g, '')
       .replace(/\s*\[VORD:[^\]]*\]/g, '')
+      .replace(/\s*\[FLT:[^\]]*\]/g, '')
       .trim() || 'Lojista Porto Alegre';
 
   const merchantProfile = extractedMerchantId
@@ -766,6 +794,16 @@ function normalizeOrderFromRows(
             cargoSize,
             includeHelper,
             accessNote: row.access_notes || 'Térreo',
+            ...(extractedFleetMeta?.vid
+              ? {
+                  selectedFleetVehicleId: extractedFleetMeta.vid,
+                  selectedFleetCompanyId: extractedFleetMeta.cid,
+                  selectedFleetCompanyName: extractedFleetMeta.cname,
+                  selectedFleetVehicleLabel: extractedFleetMeta.vlabel,
+                  selectedFleetCostPerKm: extractedFleetMeta.cpk,
+                  selectedFleetBaseFee: extractedFleetMeta.bfee,
+                }
+              : {}),
           }
         : undefined,
     storefrontOrder: extractedStorefrontOrder,
@@ -1175,6 +1213,40 @@ export async function fetchProfileByIdInSupabase(
   const normalized = normalizeProfileFromRow(data);
   const [withProducts] = await attachProductsToProfiles([normalized]);
   return withProducts;
+}
+
+export async function revalidateSessionProfileInSupabase(params: {
+  id: string;
+  phone?: string;
+}): Promise<{ status: 'found'; profile: Profile } | { status: 'not_found' }> {
+  const byId = await fetchProfileByIdInSupabase(params.id);
+  if (byId) {
+    return { status: 'found', profile: byId };
+  }
+
+  const rawPhone = (params.phone || '').trim();
+  if (rawPhone && rawPhone.toLowerCase() !== 'admin') {
+    const candidatePhones = formatBrPhoneVariants(rawPhone);
+    if (candidatePhones.length > 0) {
+      const { data, error } = await runProfileQuery<DbProfileRow[]>((cols) =>
+        supabase
+          .from('profiles')
+          .select(cols)
+          .in('phone', candidatePhones)
+          .limit(1)
+      );
+      if (error) {
+        throw new Error(error.message);
+      }
+      if (data && data.length > 0) {
+        const normalized = normalizeProfileFromRow(data[0]);
+        const [withProducts] = await attachProductsToProfiles([normalized]);
+        return { status: 'found', profile: withProducts };
+      }
+    }
+  }
+
+  return { status: 'not_found' };
 }
 
 async function fetchProductsMapByProfileIds(
@@ -2515,6 +2587,19 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
   if (order.storefrontOrder) {
     sourceTags.push(encodeStorefrontOrderTag(order.storefrontOrder));
   }
+  if (order.freightDetails?.selectedFleetVehicleId) {
+    const fltPayload = encodeURIComponent(
+      JSON.stringify({
+        vid: order.freightDetails.selectedFleetVehicleId,
+        cid: order.freightDetails.selectedFleetCompanyId,
+        cname: order.freightDetails.selectedFleetCompanyName,
+        vlabel: order.freightDetails.selectedFleetVehicleLabel,
+        cpk: order.freightDetails.selectedFleetCostPerKm,
+        bfee: order.freightDetails.selectedFleetBaseFee,
+      })
+    );
+    sourceTags.push(`[FLT:${fltPayload}]`);
+  }
   const sourceChannelWithTags =
     sourceTags.length > 0 ? `${baseName} ${sourceTags.join(' ')}` : baseName;
 
@@ -3504,6 +3589,73 @@ export async function saveMerchantStorefrontInSupabase(params: {
     storefront: {
       ...(normalizedProfile.storefront || params.storefront),
       products: currentProducts,
+    },
+  };
+}
+
+export async function saveMerchantFleetVehiclesInSupabase(params: {
+  profileId: string;
+  fleetVehicles: PjFleetVehicle[];
+}): Promise<Profile> {
+  await assertApprovedPjStorefrontOwner(params.profileId);
+
+  const { data: existingRow, error: fetchError } = await supabase
+    .from('profiles')
+    .select('company_legal_name')
+    .eq('id', params.profileId)
+    .single();
+
+  if (fetchError) {
+    throw new Error(fetchError.message);
+  }
+
+  const existingRaw = (
+    existingRow as { company_legal_name?: string | null } | null
+  )?.company_legal_name;
+  const { cleanLegalName, storefront } =
+    decodeStorefrontMetaFromCompanyName(existingRaw);
+
+  const nextMetaOnly: MerchantStorefrontConfig = {
+    ...(storefront || { products: [] }),
+    products: [],
+    fleetVehicles: params.fleetVehicles.map((v) => ({
+      ...v,
+      profileId: params.profileId,
+    })),
+  };
+
+  const encodedCompanyLegal = encodeStorefrontMetaInCompanyName(
+    cleanLegalName,
+    nextMetaOnly
+  );
+
+  const { data, error } = await runProfileQuery((cols) =>
+    supabase
+      .from('profiles')
+      .update({ company_legal_name: encodedCompanyLegal })
+      .eq('id', params.profileId)
+      .select(cols)
+      .single()
+  );
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  const currentProducts = await fetchProductsForProfileInSupabase(
+    params.profileId
+  ).catch(() => storefront?.products || []);
+
+  const normalizedProfile = normalizeProfileFromRow(
+    data as unknown as DbProfileRow
+  );
+
+  return {
+    ...normalizedProfile,
+    storefront: {
+      ...(normalizedProfile.storefront || { products: [] }),
+      products: currentProducts,
+      fleetVehicles: params.fleetVehicles,
     },
   };
 }

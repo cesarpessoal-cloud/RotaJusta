@@ -1,12 +1,15 @@
 import {
+  CargoSize,
   MerchantStorefrontConfig,
+  PjFleetVehicle,
+  PjFleetVehicleCategory,
   Profile,
   StorefrontOrderSummary,
   StoreProduct,
   VehicleType,
 } from '../types';
 import { isValidCnpj, onlyDigits } from './documentValidation';
-import { formatBRL } from './pricing';
+import { formatBRL, PRICING_RULES, roundCurrency } from './pricing';
 
 export const VITRINE_META_MARKER = '__RJ_VITRINE__:';
 
@@ -274,6 +277,7 @@ export function decodeStorefrontMetaFromCompanyName(
                 typeof p.updatedAt === 'string' ? p.updatedAt : undefined,
             };
           }),
+        fleetVehicles: normalizeFleetVehiclesList(obj.fleetVehicles),
       };
     } catch {
       parsedStorefront = undefined;
@@ -326,10 +330,144 @@ export function encodeStorefrontMetaInCompanyName(
         updatedAt: p.updatedAt,
       };
     }),
+    fleetVehicles:
+      Array.isArray(storefront.fleetVehicles) &&
+      storefront.fleetVehicles.length > 0
+        ? normalizeFleetVehiclesList(storefront.fleetVehicles)
+        : undefined,
   };
 
   const encoded = `${VITRINE_META_MARKER}${JSON.stringify(compact)}`;
   return baseLegal ? `${baseLegal}\n${encoded}` : encoded;
+}
+
+export const PJ_FLEET_CATEGORY_OPTIONS: Array<{
+  value: PjFleetVehicleCategory;
+  hint: string;
+}> = [
+  {
+    value: 'Utilitário / Fiorino',
+    hint: 'Móveis médios, eletrodomésticos e caixas até ~650 kg',
+  },
+  {
+    value: 'VUC / HR',
+    hint: 'Pequenas mudanças completas e cargas até ~1.500 kg',
+  },
+  {
+    value: 'Caminhão Baú',
+    hint: 'Mudanças maiores e volumes pesados com baú fechado',
+  },
+  {
+    value: 'Carro / Passeio',
+    hint: 'Caixas médias, compras grandes e volumes frágeis',
+  },
+  {
+    value: 'Moto',
+    hint: 'Pacotes rápidos, envelopes e entregas expressas',
+  },
+];
+
+export function normalizePjFleetCategory(
+  raw?: string | null
+): PjFleetVehicleCategory {
+  const norm = (raw || '').trim().toLowerCase();
+  if (norm.includes('vuc') || norm === 'hr' || norm.includes('hr')) {
+    return 'VUC / HR';
+  }
+  if (norm.includes('caminh') || norm.includes('baú') || norm.includes('bau')) {
+    return 'Caminhão Baú';
+  }
+  if (norm.includes('moto')) {
+    return 'Moto';
+  }
+  if (norm.includes('carro') || norm.includes('passeio')) {
+    return 'Carro / Passeio';
+  }
+  return 'Utilitário / Fiorino';
+}
+
+export function normalizeFleetVehiclesList(raw: unknown): PjFleetVehicle[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as { id?: unknown }).id === 'string' &&
+        typeof (item as { model?: unknown }).model === 'string'
+    )
+    .map((item) => ({
+      id: String(item.id),
+      profileId:
+        typeof item.profileId === 'string' ? item.profileId : undefined,
+      category: normalizePjFleetCategory(
+        typeof item.category === 'string' ? item.category : undefined
+      ),
+      model: String(item.model).trim(),
+      capacityDescription:
+        typeof item.capacityDescription === 'string'
+          ? item.capacityDescription.trim()
+          : '',
+      costPerKm: roundCurrency(Math.max(0, Number(item.costPerKm) || 0)),
+      baseFee:
+        item.baseFee !== undefined && item.baseFee !== null
+          ? roundCurrency(Math.max(0, Number(item.baseFee) || 0))
+          : 0,
+      active: item.active !== false,
+      createdAt:
+        typeof item.createdAt === 'string'
+          ? item.createdAt
+          : new Date().toISOString(),
+      updatedAt:
+        typeof item.updatedAt === 'string' ? item.updatedAt : undefined,
+    }))
+    .filter((v) => v.model.length > 0 && v.costPerKm > 0);
+}
+
+export function mapPjFleetCategoryToVehicleType(
+  category: PjFleetVehicleCategory
+): VehicleType {
+  switch (category) {
+    case 'Moto':
+      return 'Moto';
+    case 'Carro / Passeio':
+      return 'Carro Pequeno (Passeio)';
+    case 'Utilitário / Fiorino':
+    case 'VUC / HR':
+    case 'Caminhão Baú':
+    default:
+      return 'Utilitário / Picape / Van';
+  }
+}
+
+export function calculatePjFleetOfferTotal(params: {
+  vehicle: PjFleetVehicle;
+  distanceKm: number;
+  cargoSize?: CargoSize;
+  includeHelper?: boolean;
+}): {
+  safeDistanceKm: number;
+  baseFee: number;
+  distanceCharge: number;
+  extrasTotal: number;
+  totalPrice: number;
+} {
+  const safeDistanceKm = roundCurrency(Math.max(0.5, params.distanceKm || 1));
+  const baseFee = roundCurrency(Math.max(0, Number(params.vehicle.baseFee) || 0));
+  const costPerKm = Math.max(0, Number(params.vehicle.costPerKm) || 0);
+  const distanceCharge = roundCurrency(safeDistanceKm * costPerKm);
+  const extrasTotal = roundCurrency(
+    (params.cargoSize === 'grande' ? PRICING_RULES.FRETE_LARGE_CARGO_FEE : 0) +
+      (params.includeHelper ? PRICING_RULES.FRETE_HELPER_FEE : 0)
+  );
+  const totalPrice = roundCurrency(baseFee + distanceCharge + extrasTotal);
+  return {
+    safeDistanceKm,
+    baseFee,
+    distanceCharge,
+    extrasTotal,
+    totalPrice,
+  };
 }
 
 export function encodeStorefrontOrderTag(summary: StorefrontOrderSummary): string {

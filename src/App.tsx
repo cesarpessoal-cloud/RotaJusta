@@ -54,6 +54,8 @@ import {
   fetchPublicProfilesDirectory,
   fetchWaitingDeliveries,
   mapDbStatusToApproval,
+  revalidateSessionProfileInSupabase,
+  saveMerchantFleetVehiclesInSupabase,
   saveMerchantStorefrontInSupabase,
   seedInitialSupabaseData,
   submitRatingInSupabase,
@@ -73,6 +75,7 @@ import {
   CourierQuickNoticeType,
   MerchantStorefrontConfig,
   Order,
+  PjFleetVehicle,
   Profile,
   Rating,
   StoreProduct,
@@ -125,14 +128,21 @@ function getInitialEcommerceCatalogFlagFromUrl(): boolean {
   return params.has('catalogo') || params.has('ofertas');
 }
 
-const SESSION_STORAGE_KEY = 'rotajusta_auth_session_v1';
+const SESSION_STORAGE_KEY = 'rota_justa_session';
+const LEGACY_SESSION_STORAGE_KEY = 'rotajusta_auth_session_v1';
+
+interface StoredSessionPayload extends Profile {
+  status?: ApprovalStatus;
+}
 
 function readPersistedSession(): Profile | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    const raw =
+      window.localStorage.getItem(SESSION_STORAGE_KEY) ||
+      window.localStorage.getItem(LEGACY_SESSION_STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Profile | null;
+    const parsed = JSON.parse(raw) as StoredSessionPayload | null;
     if (
       !parsed ||
       typeof parsed !== 'object' ||
@@ -142,7 +152,19 @@ function readPersistedSession(): Profile | null {
     ) {
       return null;
     }
-    return parsed;
+    const normalizedApproval =
+      parsed.approvalStatus || parsed.status || 'Aprovado';
+    if (normalizedApproval === 'Bloqueado') {
+      return null;
+    }
+    const hydrated: Profile = {
+      ...parsed,
+      approvalStatus: normalizedApproval,
+    };
+    if (!window.localStorage.getItem(SESSION_STORAGE_KEY)) {
+      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(hydrated));
+    }
+    return hydrated;
   } catch {
     return null;
   }
@@ -151,7 +173,15 @@ function readPersistedSession(): Profile | null {
 function writePersistedSession(profile: Profile): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(profile));
+    const payload: StoredSessionPayload = {
+      ...profile,
+      id: profile.id,
+      name: profile.name,
+      phone: profile.phone,
+      role: profile.role,
+      status: profile.approvalStatus,
+    };
+    window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
   } catch {
     // Ignora falhas de quota/storage privado
   }
@@ -161,6 +191,7 @@ function clearPersistedSession(): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_SESSION_STORAGE_KEY);
   } catch {
     // Ignora falhas de storage privado
   }
@@ -906,14 +937,34 @@ export default function App() {
     void loadRoleWorkspaceData(initialRestoredUser, false);
 
     if (isSupabaseConfigured) {
-      void fetchProfileByIdInSupabase(initialRestoredUser.id)
-        .then((freshProfile) => {
-          if (cancelled || !freshProfile) return;
-          // Só atualiza se a sessão não tiver sido encerrada manualmente pelo botão Sair
-          if (currentUserRef.current?.id === freshProfile.id) {
-            setCurrentUser(freshProfile);
-            writePersistedSession(freshProfile);
-            void loadRoleWorkspaceData(freshProfile, true);
+      void revalidateSessionProfileInSupabase({
+        id: initialRestoredUser.id,
+        phone: initialRestoredUser.phone,
+      })
+        .then((res) => {
+          if (cancelled) return;
+          // Só encerra a sessão se o usuário não existir mais no banco ou estiver explicitamente bloqueado
+          if (
+            res.status === 'not_found' ||
+            res.profile.approvalStatus === 'Bloqueado'
+          ) {
+            if (currentUserRef.current?.id === initialRestoredUser.id) {
+              clearPersistedSession();
+              setCurrentUser(null);
+              setUnauthView('landing');
+              showToast(
+                res.status === 'not_found'
+                  ? 'Sessão encerrada: usuário não encontrado no cadastro.'
+                  : 'Sessão encerrada: seu acesso está bloqueado.'
+              );
+            }
+            return;
+          }
+
+          if (currentUserRef.current?.id === initialRestoredUser.id) {
+            setCurrentUser(res.profile);
+            writePersistedSession(res.profile);
+            void loadRoleWorkspaceData(res.profile, true);
           }
         })
         .catch(() => {
@@ -924,7 +975,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [initialRestoredUser, loadRoleWorkspaceData]);
+  }, [initialRestoredUser, loadRoleWorkspaceData, showToast]);
 
   // Atualização automática silenciosa a cada 5 segundos sem recarregar a página
   useEffect(() => {
@@ -1126,6 +1177,22 @@ export default function App() {
       setCurrentUser(updated);
     }
     showToast('Vitrine e produtos salvos no Supabase!');
+    return updated;
+  };
+
+  const handleSaveFleetVehicles = async (params: {
+    profileId: string;
+    fleetVehicles: PjFleetVehicle[];
+  }): Promise<Profile> => {
+    assertCanManageStorefrontProfile(params.profileId);
+    const updated = await saveMerchantFleetVehiclesInSupabase(params);
+    setProfiles((prev) =>
+      prev.map((p) => (p.id === updated.id ? updated : p))
+    );
+    if (currentUser?.id === updated.id) {
+      setCurrentUser(updated);
+    }
+    showToast('Veículos e tarifas por km salvos no Supabase!');
     return updated;
   };
 
@@ -2375,6 +2442,7 @@ export default function App() {
                 onUpgradeOrderVehicle={handleUpgradeWaitingOrderVehicle}
                 onSubmitRating={handleSubmitRating}
                 onSaveStorefront={handleSaveStorefront}
+                onSaveFleetVehicles={handleSaveFleetVehicles}
                 onUpsertStoreProduct={handleUpsertStoreProduct}
                 onToggleStoreProductActive={handleToggleStoreProductActive}
                 onDeleteStoreProduct={handleDeleteStoreProduct}
@@ -2395,7 +2463,7 @@ export default function App() {
                 }
                 onTabChange={(next) => {
                   if (
-                    next === 'vitrine' &&
+                    (next === 'vitrine' || next === 'veiculos') &&
                     !canAccessMerchantStorefront(currentUser)
                   ) {
                     setMerchantWorkspaceTab('entregas');
@@ -2476,6 +2544,7 @@ export default function App() {
                 onUpgradeOrderVehicle={handleUpgradeWaitingOrderVehicle}
                 onSubmitRating={handleSubmitRating}
                 onSaveStorefront={handleSaveStorefront}
+                onSaveFleetVehicles={handleSaveFleetVehicles}
                 onUpsertStoreProduct={handleUpsertStoreProduct}
                 onToggleStoreProductActive={handleToggleStoreProductActive}
                 onDeleteStoreProduct={handleDeleteStoreProduct}

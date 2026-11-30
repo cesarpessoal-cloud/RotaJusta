@@ -55,6 +55,7 @@ import {
   PickupSchedule,
   PickupScheduleMode,
   PixPaymentMethod,
+  PjFleetVehicle,
   Profile,
   Rating,
   StoreProduct,
@@ -73,6 +74,7 @@ import {
   hasCleanMobilityDiscount,
   PRICING_RULES,
   PROGRESSIVE_PLATFORM_FEE_NOTE,
+  roundCurrency,
   VEHICLE_MODAL_PRICING,
 } from '../utils/pricing';
 import {
@@ -104,14 +106,17 @@ import {
   resolveVehicleWithOnlineFallback,
 } from '../utils/vehicleCompatibility';
 import {
+  calculatePjFleetOfferTotal,
   canAccessMerchantStorefront,
   isPendingPjMerchant,
   isPessoaJuridicaProfile,
+  mapPjFleetCategoryToVehicleType,
 } from '../utils/storefront';
 import { EvBadge, FreightBadge, OrderStatusBadge, PaymentStatusBadge, PropulsionTag } from './EvBadge';
 import { MapStopPoint, PortoAlegreMap } from './PortoAlegreMap';
 import { PixQrCodeSettlement } from './PixQrCodeSettlement';
 import { OrderRatingBox, RatingBadge } from './RatingWidgets';
+import { MerchantFleetTab } from './MerchantFleetTab';
 import { MerchantVitrineTab } from './MerchantVitrineTab';
 
 interface MerchantPanelProps {
@@ -146,6 +151,10 @@ interface MerchantPanelProps {
     storefront: MerchantStorefrontConfig;
     storePixKey?: string;
   }) => Promise<Profile>;
+  onSaveFleetVehicles?: (params: {
+    profileId: string;
+    fleetVehicles: PjFleetVehicle[];
+  }) => Promise<Profile>;
   onUpsertStoreProduct?: (params: {
     profileId: string;
     product: StoreProduct;
@@ -163,8 +172,8 @@ interface MerchantPanelProps {
   }) => Promise<void>;
   onPreviewStorefront?: (merchantId: string) => void;
   onOpenOrderTracking?: (orderCode: string) => void;
-  activeTab?: 'entregas' | 'vitrine';
-  onTabChange?: (tab: 'entregas' | 'vitrine') => void;
+  activeTab?: 'entregas' | 'vitrine' | 'veiculos';
+  onTabChange?: (tab: 'entregas' | 'vitrine' | 'veiculos') => void;
   formRef?: React.RefObject<HTMLFormElement | null>;
 }
 
@@ -175,7 +184,18 @@ interface RouteStopDraft {
   recipientNote: string;
 }
 
-function createEmptyStopDraft(neighborhood = 'Cidade Baixa'): RouteStopDraft {
+function createEmptyAddress(): StructuredAddressValue {
+  return {
+    cep: '',
+    street: '',
+    number: '',
+    complement: '',
+    neighborhood: '',
+    cityUf: 'Porto Alegre / RS',
+  };
+}
+
+function createEmptyStopDraft(neighborhood = ''): RouteStopDraft {
   return {
     id: `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     addressData: {
@@ -208,6 +228,7 @@ export function MerchantPanel({
   onUpgradeOrderVehicle,
   onSubmitRating,
   onSaveStorefront,
+  onSaveFleetVehicles,
   onUpsertStoreProduct,
   onToggleStoreProductActive,
   onDeleteStoreProduct,
@@ -234,13 +255,13 @@ export function MerchantPanel({
   const evaluatorId = currentEvaluatorId || activeMerchant?.id || '';
 
   const [internalMerchantTab, setInternalMerchantTab] = useState<
-    'entregas' | 'vitrine'
+    'entregas' | 'vitrine' | 'veiculos'
   >('entregas');
-  const merchantTab: 'entregas' | 'vitrine' = canManageVitrine
+  const merchantTab: 'entregas' | 'vitrine' | 'veiculos' = canManageVitrine
     ? activeTab ?? internalMerchantTab
     : 'entregas';
-  const setMerchantTab = (next: 'entregas' | 'vitrine') => {
-    if (next === 'vitrine' && !canManageVitrine) {
+  const setMerchantTab = (next: 'entregas' | 'vitrine' | 'veiculos') => {
+    if ((next === 'vitrine' || next === 'veiculos') && !canManageVitrine) {
       setInternalMerchantTab('entregas');
       onTabChange?.('entregas');
       return;
@@ -262,53 +283,46 @@ export function MerchantPanel({
   const [paymentMethod, setPaymentMethod] =
     useState<PixPaymentMethod>('pix_direto');
 
-  const buildUserAddress = (merchant?: Profile): StructuredAddressValue =>
-    parseFullAddressLine(
-      merchant?.address || 'Rua dos Andradas, 1234',
-      merchant?.neighborhood || 'Centro Histórico'
+  const buildSavedUserAddress = (
+    merchant?: Profile
+  ): StructuredAddressValue | null => {
+    if (!merchant?.address || !merchant.address.trim()) return null;
+    return parseFullAddressLine(
+      merchant.address,
+      merchant.neighborhood && merchant.neighborhood !== 'Porto Alegre'
+        ? merchant.neighborhood
+        : ''
     );
-
-  const buildDefaultThirdPartyAddress = (): StructuredAddressValue =>
-    parseFullAddressLine('Av. Getúlio Vargas, 890', 'Menino Deus');
+  };
 
   const [pickupAddr, setPickupAddr] = useState<StructuredAddressValue>(() =>
-    initialFlowDirection === 'receber'
-      ? buildDefaultThirdPartyAddress()
-      : buildUserAddress(activeMerchant)
+    createEmptyAddress()
   );
 
-  // Entrega Rápida & Pequeno Frete shared destination fields
+  // Entrega Rápida & Pequeno Frete shared destination fields (inicializados vazios)
   const [destAddr, setDestAddr] = useState<StructuredAddressValue>(() =>
-    initialFlowDirection === 'receber'
-      ? buildUserAddress(activeMerchant)
-      : buildDefaultThirdPartyAddress()
+    createEmptyAddress()
   );
 
   const thirdPartyRecipientRef = useRef<{ name: string; note: string }>({
-    name: 'Marcos Teixeira',
-    note: 'Interfone 42 · Entregar na portaria',
+    name: '',
+    note: '',
   });
 
   const buildSelfRecipientName = (merchant?: Profile) =>
-    merchant?.businessName || merchant?.name || 'Você (Destinatário)';
+    merchant?.businessName || merchant?.name || '';
 
   const buildSelfRecipientNote = (merchant?: Profile) =>
     merchant?.phone
       ? `Destinatário cadastrado · Tel: ${merchant.phone}`
-      : 'Entregar ao solicitante cadastrado';
+      : '';
 
-  const [singleRecipientName, setSingleRecipientName] = useState<string>(() =>
-    initialFlowDirection === 'receber'
-      ? buildSelfRecipientName(activeMerchant)
-      : 'Marcos Teixeira'
-  );
-  const [recipientNote, setRecipientNote] = useState<string>(() =>
-    initialFlowDirection === 'receber'
-      ? buildSelfRecipientNote(activeMerchant)
-      : 'Interfone 42 · Entregar na portaria'
-  );
-  const [distanceKm, setDistanceKm] = useState<number>(4.5);
+  const [singleRecipientName, setSingleRecipientName] = useState<string>('');
+  const [recipientNote, setRecipientNote] = useState<string>('');
+  const [distanceInput, setDistanceInput] = useState<string>('');
   const [distanceAutoCalculated, setDistanceAutoCalculated] =
+    useState<boolean>(false);
+  const [distanceManualOverride, setDistanceManualOverride] =
     useState<boolean>(false);
 
   // Agendamento e Prazo Limite de Retirada (Rotas Consolidadas & PJ)
@@ -327,39 +341,22 @@ export function MerchantPanel({
   const [immediateDeadlineTime, setImmediateDeadlineTime] =
     useState<string>('17:30');
 
-  // Pequeno Frete specific fields
-  const [cargoDescription, setCargoDescription] = useState<string>(
-    'Geladeira duplex, sofá 2 lugares e 4 caixas'
-  );
-  const [cargoSize, setCargoSize] = useState<CargoSize>('grande');
-  const [includeHelper, setIncludeHelper] = useState<boolean>(true);
-  const [accessNote, setAccessNote] = useState<string>('Elevador de serviço');
+  // Pequeno Frete / Mudança specific fields (inicializados vazios)
+  const [cargoDescription, setCargoDescription] = useState<string>('');
+  const [cargoSize, setCargoSize] = useState<CargoSize>('medio');
+  const [includeHelper, setIncludeHelper] = useState<boolean>(false);
+  const [accessNote, setAccessNote] = useState<string>('');
+  const [selectedFleetVehicleId, setSelectedFleetVehicleId] = useState<
+    string | null
+  >(null);
 
-  // Rota Consolidada individual stops
-  const [routeStops, setRouteStops] = useState<RouteStopDraft[]>([
-    {
-      id: 'draft-init-1',
-      addressData: parseFullAddressLine(
-        'Rua João Alfredo, 418 - Apto 204',
-        'Cidade Baixa'
-      ),
-      expectedRecipient: 'Carla Menezes',
-      recipientNote: 'Interfone 24',
-    },
-    {
-      id: 'draft-init-2',
-      addressData: parseFullAddressLine(
-        'Rua General Lima e Silva, 742',
-        'Cidade Baixa'
-      ),
-      expectedRecipient: 'Café República',
-      recipientNote: 'Entregar no balcão',
-    },
+  // Rota Consolidada individual stops (inicializados vazios)
+  const [routeStops, setRouteStops] = useState<RouteStopDraft[]>(() => [
+    createEmptyStopDraft(''),
+    createEmptyStopDraft(''),
   ]);
 
-  const [customMerchantName, setCustomMerchantName] = useState<string>(
-    'Café & Livraria do Centro'
-  );
+  const [customMerchantName, setCustomMerchantName] = useState<string>('');
   const [ordersScopeTab, setOrdersScopeTab] = useState<'em_curso' | 'finalizados'>(
     'em_curso'
   );
@@ -502,32 +499,180 @@ export function MerchantPanel({
     [requestedVehicle]
   );
 
-  const pricing = useMemo(
-    () =>
-      calculatePricing(
-        orderType,
-        distanceKm,
-        effectivePackageCount,
-        {
+  const parsedDistanceNumber = useMemo(() => {
+    const raw = distanceInput.trim().replace(',', '.');
+    if (!raw) return 0;
+    const val = Number(raw);
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  }, [distanceInput]);
+
+  const distanceKm = parsedDistanceNumber;
+
+  const hasOriginInput = Boolean(pickupAddr.street.trim());
+  const hasDestinationInput =
+    orderType === 'rota'
+      ? routeStops.length > 0 &&
+        routeStops.every((s) => Boolean(s.addressData.street.trim()))
+      : Boolean(destAddr.street.trim());
+
+  const rankedFleetOffers = useMemo(() => {
+    if (orderType !== 'frete') return [];
+    const providerMap = new Map<string, Profile>();
+    for (const m of merchants) {
+      if (canAccessMerchantStorefront(m)) {
+        providerMap.set(m.id, m);
+      }
+    }
+    if (activeMerchant && canAccessMerchantStorefront(activeMerchant)) {
+      providerMap.set(activeMerchant.id, activeMerchant);
+    }
+
+    const distForCalc = distanceKm > 0 ? distanceKm : 1;
+    const offers: Array<{
+      vehicle: PjFleetVehicle;
+      company: Profile;
+      companyDisplayName: string;
+      calc: ReturnType<typeof calculatePjFleetOfferTotal>;
+    }> = [];
+
+    for (const company of providerMap.values()) {
+      const fleet = company.storefront?.fleetVehicles || [];
+      for (const vehicle of fleet) {
+        if (!vehicle.active || vehicle.costPerKm <= 0) continue;
+        const calc = calculatePjFleetOfferTotal({
+          vehicle,
+          distanceKm: distForCalc,
           cargoSize,
           includeHelper,
-        },
-        requestedVehicle
-      ),
-    [
+        });
+        offers.push({
+          vehicle,
+          company,
+          companyDisplayName:
+            company.storefront?.storeName ||
+            company.businessName ||
+            company.name,
+          calc,
+        });
+      }
+    }
+
+    offers.sort((a, b) => {
+      if (a.calc.totalPrice !== b.calc.totalPrice) {
+        return a.calc.totalPrice - b.calc.totalPrice;
+      }
+      return a.vehicle.costPerKm - b.vehicle.costPerKm;
+    });
+
+    return offers;
+  }, [
+    orderType,
+    merchants,
+    activeMerchant,
+    distanceKm,
+    cargoSize,
+    includeHelper,
+  ]);
+
+  const selectedFleetOffer = useMemo(() => {
+    if (orderType !== 'frete' || !selectedFleetVehicleId) return null;
+    return (
+      rankedFleetOffers.find(
+        (offer) => offer.vehicle.id === selectedFleetVehicleId
+      ) || null
+    );
+  }, [orderType, selectedFleetVehicleId, rankedFleetOffers]);
+
+  useEffect(() => {
+    if (orderType !== 'frete') {
+      if (selectedFleetVehicleId !== null) {
+        setSelectedFleetVehicleId(null);
+      }
+      return;
+    }
+    if (
+      selectedFleetVehicleId &&
+      !rankedFleetOffers.some((o) => o.vehicle.id === selectedFleetVehicleId)
+    ) {
+      setSelectedFleetVehicleId(null);
+    }
+  }, [orderType, selectedFleetVehicleId, rankedFleetOffers]);
+
+  const pricing = useMemo(() => {
+    const basePricing = calculatePricing(
       orderType,
-      distanceKm,
+      distanceKm > 0 ? distanceKm : 1,
       effectivePackageCount,
-      cargoSize,
-      includeHelper,
-      requestedVehicle,
-    ]
-  );
+      {
+        cargoSize,
+        includeHelper,
+      },
+      requestedVehicle
+    );
+
+    if (orderType === 'frete' && selectedFleetOffer && distanceKm > 0) {
+      const customGross = selectedFleetOffer.calc.totalPrice;
+      const customFee = Math.min(
+        basePricing.standardPlatformFee,
+        roundCurrency(customGross * 0.1)
+      );
+      const customBasePayout = roundCurrency(
+        Math.max(0, customGross - customFee)
+      );
+      const customEvFee = roundCurrency(customFee * 0.5);
+      const customEvBonus = roundCurrency(customFee - customEvFee);
+      const customEvNet = roundCurrency(Math.max(0, customGross - customEvFee));
+
+      return {
+        ...basePricing,
+        grossTotal: customGross,
+        baseComponent: selectedFleetOffer.calc.baseFee,
+        extraDistanceComponent: selectedFleetOffer.calc.distanceCharge,
+        extraKm: selectedFleetOffer.calc.safeDistanceKm,
+        perKmRate: selectedFleetOffer.vehicle.costPerKm,
+        standardPlatformFee: customFee,
+        basePayout: customBasePayout,
+        evDiscountedFee: customEvFee,
+        evBonus: customEvBonus,
+        evNetPayout: customEvNet,
+        combustionPlatformFee: customFee,
+        combustionNetPayout: customBasePayout,
+      };
+    }
+
+    return basePricing;
+  }, [
+    orderType,
+    distanceKm,
+    effectivePackageCount,
+    cargoSize,
+    includeHelper,
+    requestedVehicle,
+    selectedFleetOffer,
+  ]);
+
+  const hasAddressData = (addr: StructuredAddressValue): boolean =>
+    Boolean(
+      addr.street.trim() ||
+        addr.neighborhood.trim() ||
+        (addr.lat !== undefined && addr.lng !== undefined)
+    );
 
   const recalculateDistanceFromEndpoints = (
     nextPickup: StructuredAddressValue,
-    nextDest: StructuredAddressValue
+    nextDest: StructuredAddressValue,
+    forceUpdate = false
   ) => {
+    if (!hasAddressData(nextPickup) || !hasAddressData(nextDest)) {
+      if (!distanceManualOverride) {
+        setDistanceInput('');
+        setDistanceAutoCalculated(false);
+      }
+      return;
+    }
+
+    if (distanceManualOverride && !forceUpdate) return;
+
     const pickupLine = formatFullAddressLine(nextPickup);
     const pickupNb = nextPickup.neighborhood.trim() || 'Centro Histórico';
     const destLine = formatFullAddressLine(nextDest);
@@ -549,8 +694,11 @@ export function MerchantPanel({
       dCoords.lat,
       dCoords.lng
     );
-    setDistanceKm(km);
+    setDistanceInput(km.toFixed(1));
     setDistanceAutoCalculated(true);
+    if (forceUpdate) {
+      setDistanceManualOverride(false);
+    }
   };
 
   const handlePickupChange = (
@@ -558,9 +706,7 @@ export function MerchantPanel({
     meta?: { fromLookup?: boolean }
   ) => {
     setPickupAddr(next);
-    if (meta?.fromLookup) {
-      recalculateDistanceFromEndpoints(next, destAddr);
-    }
+    recalculateDistanceFromEndpoints(next, destAddr, Boolean(meta?.fromLookup));
   };
 
   const handleDestChange = (
@@ -568,8 +714,22 @@ export function MerchantPanel({
     meta?: { fromLookup?: boolean }
   ) => {
     setDestAddr(next);
-    if (meta?.fromLookup) {
-      recalculateDistanceFromEndpoints(pickupAddr, next);
+    recalculateDistanceFromEndpoints(
+      pickupAddr,
+      next,
+      Boolean(meta?.fromLookup)
+    );
+  };
+
+  const handleFillSavedAddress = (target: 'pickup' | 'dest') => {
+    const saved = buildSavedUserAddress(activeMerchant);
+    if (!saved) return;
+    if (target === 'pickup') {
+      setPickupAddr(saved);
+      recalculateDistanceFromEndpoints(saved, destAddr, true);
+    } else {
+      setDestAddr(saved);
+      recalculateDistanceFromEndpoints(pickupAddr, saved, true);
     }
   };
 
@@ -587,24 +747,18 @@ export function MerchantPanel({
         const currentPickup = pickupAddr;
         const currentDest = destAddr;
         setPickupAddr(currentDest);
-        setDestAddr(
-          currentPickup.street.trim()
-            ? currentPickup
-            : buildUserAddress(activeMerchant)
-        );
-        setSingleRecipientName(buildSelfRecipientName(activeMerchant));
-        setRecipientNote(buildSelfRecipientNote(activeMerchant));
+        setDestAddr(currentPickup);
+        if (activeMerchant?.name) {
+          setSingleRecipientName(buildSelfRecipientName(activeMerchant));
+          setRecipientNote(buildSelfRecipientNote(activeMerchant));
+        }
         if (orderType === 'rota') {
           setOrderType('rapida');
         }
       } else {
         const currentPickup = pickupAddr;
         const currentDest = destAddr;
-        setPickupAddr(
-          currentDest.street.trim()
-            ? currentDest
-            : buildUserAddress(activeMerchant)
-        );
+        setPickupAddr(currentDest);
         setDestAddr(currentPickup);
         setSingleRecipientName(thirdPartyRecipientRef.current.name);
         setRecipientNote(thirdPartyRecipientRef.current.note);
@@ -631,24 +785,10 @@ export function MerchantPanel({
     if (!allowed.includes(requestedVehicle)) {
       setRequestedVehicle(getDefaultVehicleForOrderType(nextType));
     }
-    if (nextType === 'frete' && !distanceAutoCalculated && distanceKm < 5) {
-      setDistanceKm(6);
-    }
   };
 
   const handleMerchantChange = (id: string) => {
     onSelectMerchant(id);
-    const chosen = merchants.find((m) => m.id === id);
-    if (chosen) {
-      const nextOwn = buildUserAddress(chosen);
-      if (flowDirection === 'receber') {
-        setDestAddr(nextOwn);
-        setSingleRecipientName(buildSelfRecipientName(chosen));
-        setRecipientNote(buildSelfRecipientNote(chosen));
-      } else {
-        setPickupAddr(nextOwn);
-      }
-    }
   };
 
   const handleAddStopDraft = () => {
@@ -699,13 +839,13 @@ export function MerchantPanel({
     [pickupAddr]
   );
   const pickupNeighborhoodValue =
-    pickupAddr.neighborhood.trim() || 'Centro Histórico';
+    pickupAddr.neighborhood.trim() || 'Porto Alegre';
 
   const singleDestinationFormatted = useMemo(
     () => formatFullAddressLine(destAddr),
     [destAddr]
   );
-  const destNeighborhoodValue = destAddr.neighborhood.trim() || 'Menino Deus';
+  const destNeighborhoodValue = destAddr.neighborhood.trim() || 'Porto Alegre';
 
   // Live map preview points based on current form state
   const previewPickup = useMemo(() => {
@@ -875,8 +1015,14 @@ export function MerchantPanel({
         setFormError('Informe a rua e endereço completo de entrega.');
         return;
       }
+      if (distanceKm <= 0) {
+        setFormError(
+          'Informe a distância estimada em km ou preencha origem e destino para calcular.'
+        );
+        return;
+      }
       if (orderType === 'frete' && !cargoDescription.trim()) {
-        setFormError('Descreva a carga para o Pequeno Frete.');
+        setFormError('Descreva a carga para o Pequeno Frete / Mudança.');
         return;
       }
 
@@ -921,7 +1067,7 @@ export function MerchantPanel({
 
       stops = routeStops.map((draft, idx) => {
         const formatted = formatFullAddressLine(draft.addressData);
-        const nb = draft.addressData.neighborhood.trim() || 'Cidade Baixa';
+        const nb = draft.addressData.neighborhood.trim() || 'Porto Alegre';
         const coords =
           draft.addressData.lat !== undefined &&
           draft.addressData.lng !== undefined
@@ -961,11 +1107,16 @@ export function MerchantPanel({
           );
 
     const newOrderId = crypto.randomUUID();
+    const resolvedVehicleForOrder =
+      orderType === 'frete' && selectedFleetOffer
+        ? mapPjFleetCategoryToVehicleType(selectedFleetOffer.vehicle.category)
+        : requestedVehicle;
+
     const newOrder: Order = {
       id: newOrderId,
       code: formatPickupCode(newOrderId),
       type: orderType,
-      requestedVehicle,
+      requestedVehicle: resolvedVehicleForOrder,
       flowDirection,
       pickupSchedule,
       merchantId: lockedMerchant?.id || activeMerchant?.id || '',
@@ -975,7 +1126,7 @@ export function MerchantPanel({
         activeMerchant?.businessName ||
         activeMerchant?.name ||
         customMerchantName.trim() ||
-        'Lojista Porto Alegre',
+        'Solicitante Porto Alegre',
       pickupAddress: pickupAddressFormatted,
       pickupNeighborhood: pickupNeighborhoodValue,
       pickupLat: pickupCoords.lat,
@@ -990,6 +1141,18 @@ export function MerchantPanel({
               cargoSize,
               includeHelper,
               accessNote: accessNote.trim() || 'Térreo',
+              ...(selectedFleetOffer
+                ? {
+                    selectedFleetVehicleId: selectedFleetOffer.vehicle.id,
+                    selectedFleetCompanyId: selectedFleetOffer.company.id,
+                    selectedFleetCompanyName:
+                      selectedFleetOffer.companyDisplayName,
+                    selectedFleetVehicleLabel: `${selectedFleetOffer.vehicle.category} · ${selectedFleetOffer.vehicle.model}`,
+                    selectedFleetCostPerKm:
+                      selectedFleetOffer.vehicle.costPerKm,
+                    selectedFleetBaseFee: selectedFleetOffer.vehicle.baseFee,
+                  }
+                : {}),
             }
           : undefined,
       stops,
@@ -1085,6 +1248,9 @@ export function MerchantPanel({
   }, [scopedOrders]);
 
   const catalogProductsCount = activeMerchant?.storefront?.products.length ?? 0;
+  const fleetVehiclesCount =
+    activeMerchant?.storefront?.fleetVehicles?.length ?? 0;
+  const savedUserAddress = buildSavedUserAddress(activeMerchant);
 
   return (
     <div className="space-y-6">
@@ -1125,6 +1291,25 @@ export function MerchantPanel({
               Minha Vitrine / Catálogo ({catalogProductsCount})
             </span>
           </button>
+
+          {onSaveFleetVehicles && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={merchantTab === 'veiculos'}
+              onClick={() => setMerchantTab('veiculos')}
+              className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${
+                merchantTab === 'veiculos'
+                  ? 'border-sky-700 bg-sky-600 text-white shadow-xs'
+                  : 'border-sky-200 bg-sky-50 text-sky-950 hover:bg-sky-100'
+              }`}
+            >
+              <Truck className="h-4 w-4" aria-hidden="true" />
+              <span>
+                Meus Veículos e Tarifa por Km ({fleetVehiclesCount})
+              </span>
+            </button>
+          )}
         </div>
       )}
 
@@ -1142,10 +1327,10 @@ export function MerchantPanel({
               Cadastro PJ/CNPJ aguardando aprovação da administração
             </p>
             <p className="text-xs text-amber-900 leading-relaxed">
-              A sua vitrine/loja, o cadastro de produtos e a geração do link
-              público serão liberados assim que o cadastro PJ/CNPJ for aprovado
-              pela administração. Enquanto isso, você já pode solicitar entregas
-              e acompanhar seus pedidos normalmente.
+              A sua vitrine/loja, o cadastro de produtos e a frota de veículos
+              serão liberados assim que o cadastro PJ/CNPJ for aprovado pela
+              administração. Enquanto isso, você já pode solicitar entregas e
+              acompanhar seus pedidos normalmente.
             </p>
           </div>
         </div>
@@ -1162,6 +1347,14 @@ export function MerchantPanel({
           onToggleStoreProductActive={onToggleStoreProductActive}
           onDeleteStoreProduct={onDeleteStoreProduct}
           onPreviewStorefront={onPreviewStorefront}
+        />
+      ) : merchantTab === 'veiculos' &&
+        canManageVitrine &&
+        activeMerchant &&
+        onSaveFleetVehicles ? (
+        <MerchantFleetTab
+          merchant={activeMerchant}
+          onSaveFleetVehicles={onSaveFleetVehicles}
         />
       ) : (
         <>
@@ -1399,42 +1592,37 @@ export function MerchantPanel({
                 }`}
               >
                 <Truck className="h-4 w-4 text-amber-600 shrink-0" aria-hidden="true" />
-                <span>Pequeno Frete</span>
+                <span>Pequena Mudança / Frete</span>
               </button>
             </div>
             <p className="mt-1.5 text-[11px] text-zinc-500">
               <strong>Entrega Rápida:</strong> pacotes, sacolas e documentos (Moto, Bike ou Carro compacto).{' '}
-              <strong>Pequeno Frete:</strong> móveis, geladeira, sofá e volumes maiores (Utilitário / Fiorino / Van).
+              <strong>Pequena Mudança / Frete:</strong> móveis, geladeira, sofá e volumes maiores com comparação por menor preço.
             </p>
             {orderType === 'frete' && (
               <div className="mt-2.5 rounded-xl border border-sky-200 bg-sky-50/90 px-3.5 py-2.5 text-xs text-sky-950 space-y-1">
                 <p className="font-bold flex items-center gap-1.5 text-sky-900">
                   <Truck className="h-4 w-4 text-sky-700 shrink-0" aria-hidden="true" />
-                  <span>Pequeno Frete aciona Utilitário / Fiorino / Van</span>
+                  <span>Pequena Mudança / Frete compara veículos PJ por R$/km + tarifa padrão</span>
                 </p>
                 <p className="leading-relaxed text-sky-900">
-                  Diferente das entregas rápidas de moto ou bike, esta modalidade
-                  envia veículos de carga leve (Utilitário, Fiorino ou Van) para
-                  transportar itens maiores como móveis, eletrodomésticos e caixas volumosas.
+                  Preencha a Origem e o Destino abaixo para calcular a distância estimada e
+                  visualizar os veículos cadastrados ordenados automaticamente do menor para o maior valor.
                 </p>
                 <p className="font-mono text-[11px] text-sky-800">
-                  Base mínima {formatBRL(VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].baseFare)}{' '}
+                  Referência padrão RotaJusta: base {formatBRL(VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].baseFare)}{' '}
                   (até {VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].baseKm} km) +{' '}
-                  {formatBRL(VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].perKmRate)}/km adicional ·
-                  Taxa operacional inicial de{' '}
-                  {formatBRL(VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].initialPlatformFee)}.
+                  {formatBRL(VEHICLE_MODAL_PRICING['Utilitário / Picape / Van'].perKmRate)}/km adicional.
                 </p>
               </div>
             )}
 
-            {(orderType === 'frete' || isPfAccount) && (() => {
-              const hasOrigin = Boolean(pickupAddr.street.trim());
-              const hasDestination =
-                orderType === 'rota'
-                  ? routeStops.length > 0 &&
-                    routeStops.every((s) => Boolean(s.addressData.street.trim()))
-                  : Boolean(destAddr.street.trim());
-              const hasSimulation = pricing.grossTotal > 0;
+            {(() => {
+              const hasOrigin = hasOriginInput;
+              const hasDestination = hasDestinationInput;
+              const hasDistanceReady = orderType === 'rota' || distanceKm > 0;
+              const hasSimulation =
+                hasOrigin && hasDestination && hasDistanceReady && pricing.grossTotal > 0;
               const journeySteps = [
                 {
                   num: '1',
@@ -1445,20 +1633,20 @@ export function MerchantPanel({
                 {
                   num: '2',
                   label: 'Destino',
-                  done: hasDestination,
+                  done: hasOrigin && hasDestination,
                   active: hasOrigin && !hasDestination,
                 },
                 {
                   num: '3',
                   label: 'Simulação de valor/veículo',
-                  done: hasOrigin && hasDestination && hasSimulation,
-                  active: hasOrigin && hasDestination,
+                  done: hasSimulation,
+                  active: hasOrigin && hasDestination && !hasSimulation,
                 },
                 {
                   num: '4',
                   label: 'Confirmação',
                   done: false,
-                  active: hasOrigin && hasDestination && hasSimulation,
+                  active: hasSimulation,
                 },
                 {
                   num: '5',
@@ -1471,14 +1659,26 @@ export function MerchantPanel({
               return (
                 <div
                   aria-label="Etapas do pedido"
-                  className="mt-3 rounded-xl border border-zinc-200 bg-zinc-50/90 p-3 space-y-2"
+                  className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 space-y-2"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wide text-zinc-700">
-                      Jornada do pedido em 5 etapas
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-emerald-950">
+                      Progresso da Solicitação
                     </span>
-                    <span className="font-mono text-[11px] font-semibold text-emerald-700 tabular-nums">
-                      Simulação atual: {selectedModalRule.shortLabel} · {formatBRL(pricing.grossTotal)}
+                    <span className="font-mono text-[11px] font-semibold text-emerald-800 tabular-nums">
+                      {!hasOrigin
+                        ? 'Etapa 1: Preencha a Origem'
+                        : !hasDestination
+                        ? 'Etapa 2: Preencha o Destino'
+                        : !hasSimulation
+                        ? 'Etapa 3: Informe a distância / veículo'
+                        : selectedFleetOffer
+                        ? `Etapa 3/4: ${selectedFleetOffer.companyDisplayName} · ${formatBRL(
+                            pricing.grossTotal
+                          )}`
+                        : `Etapa 3/4: ${selectedModalRule.shortLabel} · ${formatBRL(
+                            pricing.grossTotal
+                          )}`}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
@@ -1487,10 +1687,10 @@ export function MerchantPanel({
                         key={step.num}
                         className={`rounded-lg border px-2.5 py-1.5 text-[11px] leading-tight transition-colors ${
                           step.done
-                            ? 'border-emerald-300 bg-emerald-50 text-emerald-950 font-semibold'
+                            ? 'border-emerald-400 bg-emerald-100 text-emerald-950 font-semibold'
                             : step.active
-                            ? 'border-zinc-900 bg-white text-zinc-950 font-semibold shadow-2xs'
-                            : 'border-zinc-200 bg-white/70 text-zinc-500'
+                            ? 'border-emerald-600 bg-emerald-600 text-white font-bold shadow-xs'
+                            : 'border-zinc-200 bg-white/80 text-zinc-500'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1">
@@ -1499,7 +1699,7 @@ export function MerchantPanel({
                           </span>
                           {step.done && (
                             <CheckCircle2
-                              className="h-3 w-3 text-emerald-600 shrink-0"
+                              className="h-3.5 w-3.5 text-emerald-700 shrink-0"
                               aria-hidden="true"
                             />
                           )}
@@ -1702,20 +1902,32 @@ export function MerchantPanel({
 
           {/* Pickup Details */}
           <div
-            className={`rounded-xl border p-4 ${
+            className={`rounded-xl border p-4 space-y-2.5 ${
               flowDirection === 'receber'
                 ? 'border-sky-200 bg-sky-50/40'
                 : 'border-zinc-200 bg-zinc-50/60'
             }`}
           >
+            {savedUserAddress && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => handleFillSavedAddress('pickup')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 transition-colors"
+                >
+                  <MapPin className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                  <span>Usar meu endereço cadastrado na Origem</span>
+                </button>
+              </div>
+            )}
             <AddressAutocompleteFields
               idPrefix="pickup"
               sectionLabel={
                 flowDirection === 'receber'
                   ? '1. Origem — Retirada de Terceiros (Onde buscar)'
                   : orderType === 'frete'
-                  ? '1. Origem da Carga / Coleta (Seu Endereço)'
-                  : '1. Origem — Endereço de Coleta (Seu Endereço)'
+                  ? '1. Origem da Carga / Coleta'
+                  : '1. Origem — Endereço de Coleta'
               }
               value={pickupAddr}
               onChange={handlePickupChange}
@@ -1732,17 +1944,29 @@ export function MerchantPanel({
           {orderType === 'rapida' || orderType === 'frete' ? (
             <div className="space-y-4 border-t border-zinc-100 pt-4">
               <div
-                className={`rounded-xl border p-4 ${
+                className={`rounded-xl border p-4 space-y-2.5 ${
                   flowDirection === 'receber'
                     ? 'border-emerald-200 bg-emerald-50/40'
                     : 'border-zinc-200 bg-zinc-50/60'
                 }`}
               >
+                {savedUserAddress && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => handleFillSavedAddress('dest')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 transition-colors"
+                    >
+                      <MapPin className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                      <span>Usar meu endereço cadastrado no Destino</span>
+                    </button>
+                  </div>
+                )}
                 <AddressAutocompleteFields
                   idPrefix="dest"
                   sectionLabel={
                     flowDirection === 'receber'
-                      ? '2. Destino — Entrega para Você (Seu Cadastro)'
+                      ? '2. Destino — Entrega para Você'
                       : orderType === 'frete'
                       ? '2. Destino do Pequeno Frete (CEP ou Busca Inteligente)'
                       : '2. Destino — Endereço de Entrega (Destinatário)'
@@ -1761,25 +1985,45 @@ export function MerchantPanel({
                     className="flex items-center justify-between gap-2 text-xs font-semibold text-zinc-700 mb-1.5"
                   >
                     <span>Distância Estimada (km)</span>
-                    {distanceAutoCalculated && (
+                    {distanceAutoCalculated ? (
                       <span className="text-[10px] font-semibold text-emerald-700">
                         Calculada pelo mapa
                       </span>
+                    ) : (
+                      distanceManualOverride &&
+                      hasOriginInput &&
+                      hasDestinationInput && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            recalculateDistanceFromEndpoints(
+                              pickupAddr,
+                              destAddr,
+                              true
+                            )
+                          }
+                          className="text-[10px] font-semibold text-emerald-700 underline"
+                        >
+                          Recalcular
+                        </button>
+                      )
                     )}
                   </label>
                   <div className="flex items-center gap-2">
                     <input
                       id="distance-km"
-                      type="number"
-                      min={1}
-                      max={120}
-                      step={0.1}
-                      value={distanceKm}
+                      type="text"
+                      inputMode="decimal"
+                      value={distanceInput}
                       onChange={(e) => {
+                        setDistanceManualOverride(true);
                         setDistanceAutoCalculated(false);
-                        setDistanceKm(Math.max(1, Number(e.target.value) || 1));
+                        setDistanceInput(
+                          e.target.value.replace(/[^0-9.,]/g, '')
+                        );
                       }}
-                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 font-mono text-sm text-zinc-900 tabular-nums focus:border-emerald-600 focus:outline-none"
+                      placeholder="Ex: 4,5"
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 font-mono text-sm text-zinc-900 placeholder:text-zinc-400 tabular-nums focus:border-emerald-600 focus:outline-none"
                     />
                     <span className="text-xs font-medium text-zinc-500 shrink-0">
                       km
@@ -1797,11 +2041,6 @@ export function MerchantPanel({
                         ? 'Destinatário (Você)'
                         : 'Nome do Recebedor'}
                     </span>
-                    {flowDirection === 'receber' && (
-                      <span className="text-[10px] font-semibold text-emerald-700">
-                        Preenchido com seus dados
-                      </span>
-                    )}
                   </label>
                   <input
                     id="single-recipient"
@@ -1832,92 +2071,221 @@ export function MerchantPanel({
                   />
                 </div>
               ) : (
-                <div className="space-y-4 rounded-xl border border-amber-200 bg-amber-50/30 p-4">
-                  <div>
-                    <label
-                      htmlFor="cargo-description"
-                      className="block text-xs font-semibold text-zinc-800 mb-1.5"
-                    >
-                      Descrição da Carga (Obrigatório)
-                    </label>
-                    <input
-                      id="cargo-description"
-                      type="text"
-                      value={cargoDescription}
-                      onChange={(e) => setCargoDescription(e.target.value)}
-                      placeholder="Ex: Geladeira, sofá e 4 caixas"
-                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
-                    />
-                  </div>
-
-                  <div>
-                    <span className="block text-xs font-semibold text-zinc-800 mb-1.5">
-                      Porte da Carga
-                    </span>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <button
-                        type="button"
-                        onClick={() => setCargoSize('medio')}
-                        className={`rounded-lg border px-3 py-2.5 text-left text-xs transition-colors ${
-                          cargoSize === 'medio'
-                            ? 'border-emerald-600 bg-emerald-50 text-emerald-950 font-semibold'
-                            : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50'
-                        }`}
-                      >
-                        <div>Médio (caixas/eletrodoméstico leve)</div>
-                        <div className="font-mono text-[11px] text-zinc-500 mt-0.5">
-                          +R$ 0,00
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setCargoSize('grande')}
-                        className={`rounded-lg border px-3 py-2.5 text-left text-xs transition-colors ${
-                          cargoSize === 'grande'
-                            ? 'border-emerald-600 bg-emerald-50 text-emerald-950 font-semibold'
-                            : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50'
-                        }`}
-                      >
-                        <div>Grande/Volumoso (móveis/geladeira)</div>
-                        <div className="font-mono text-[11px] text-emerald-700 mt-0.5">
-                          +R$ 25,00
-                        </div>
-                      </button>
+                <div className="space-y-4">
+                  {/* Ranking de Veículos PJ ordenados pelo menor preço */}
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
+                    <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <h3 className="text-xs sm:text-sm font-bold text-zinc-900 flex items-center gap-1.5">
+                          <Truck
+                            className="h-4 w-4 text-emerald-700 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            Veículos &amp; Empresas PJ Ordenados pelo Menor Preço
+                          </span>
+                        </h3>
+                        <p className="text-[11px] text-zinc-600">
+                          Ordenação automática pelo valor total estimado para a distância do trajeto.
+                        </p>
+                      </div>
+                      {selectedFleetOffer && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedFleetVehicleId(null)}
+                          className="self-start sm:self-auto text-[11px] font-semibold text-zinc-700 underline hover:text-zinc-950"
+                        >
+                          Usar tarifa padrão RotaJusta
+                        </button>
+                      )}
                     </div>
+
+                    {!hasOriginInput || !hasDestinationInput || distanceKm <= 0 ? (
+                      <div className="rounded-lg border border-dashed border-emerald-300 bg-white/80 px-3.5 py-3 text-xs text-zinc-600">
+                        Preencha a <strong>Origem</strong> e o <strong>Destino</strong> acima para calcular a distância em km e comparar os veículos cadastrados pelo menor preço.
+                      </div>
+                    ) : rankedFleetOffers.length === 0 ? (
+                      <div className="rounded-lg border border-zinc-200 bg-white px-3.5 py-3 text-xs text-zinc-600">
+                        Nenhuma empresa PJ possui veículo ativo com tarifa por km cadastrada no momento. Será aplicada a tarifa padrão RotaJusta ({selectedModalRule.shortLabel}).
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {rankedFleetOffers.map((offer, index) => {
+                          const isChosen =
+                            selectedFleetVehicleId === offer.vehicle.id;
+                          return (
+                            <div
+                              key={offer.vehicle.id}
+                              className={`flex flex-col gap-3 rounded-xl border p-3.5 transition-colors sm:flex-row sm:items-center sm:justify-between ${
+                                isChosen
+                                  ? 'border-emerald-600 bg-emerald-50 shadow-xs'
+                                  : 'border-zinc-200 bg-white hover:border-emerald-300'
+                              }`}
+                            >
+                              <div className="space-y-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${
+                                      index === 0
+                                        ? 'bg-emerald-600 text-white'
+                                        : 'bg-zinc-100 text-zinc-700'
+                                    }`}
+                                  >
+                                    {index === 0
+                                      ? '#1 Menor Preço'
+                                      : `#${index + 1}`}
+                                  </span>
+                                  <span className="text-xs sm:text-sm font-bold text-zinc-900">
+                                    {offer.vehicle.category} ·{' '}
+                                    {offer.vehicle.model}
+                                  </span>
+                                </div>
+                                <p className="text-xs font-medium text-zinc-700">
+                                  Empresa: <strong>{offer.companyDisplayName}</strong>
+                                  {offer.company.neighborhood
+                                    ? ` (${offer.company.neighborhood})`
+                                    : ''}
+                                  {offer.vehicle.capacityDescription
+                                    ? ` · ${offer.vehicle.capacityDescription}`
+                                    : ''}
+                                </p>
+                                <p className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                                  {distanceKm.toLocaleString('pt-BR', {
+                                    maximumFractionDigits: 1,
+                                  })}{' '}
+                                  km × {formatBRL(offer.vehicle.costPerKm)}/km
+                                  {offer.calc.baseFee > 0
+                                    ? ` + taxa base ${formatBRL(
+                                        offer.calc.baseFee
+                                      )}`
+                                    : ''}
+                                  {offer.calc.extrasTotal > 0
+                                    ? ` + adicionais (porte/ajudante) ${formatBRL(
+                                        offer.calc.extrasTotal
+                                      )}`
+                                    : ''}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center justify-between gap-3 sm:flex-col sm:items-end shrink-0">
+                                <div className="text-left sm:text-right">
+                                  <span className="block text-[10px] uppercase tracking-wide text-zinc-500">
+                                    Total Estimado
+                                  </span>
+                                  <span className="font-mono text-base font-extrabold text-emerald-700 tabular-nums">
+                                    {formatBRL(offer.calc.totalPrice)}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedFleetVehicleId(
+                                      isChosen ? null : offer.vehicle.id
+                                    )
+                                  }
+                                  className={`rounded-lg px-3.5 py-2 text-xs font-bold transition-colors whitespace-nowrap ${
+                                    isChosen
+                                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                      : 'border border-emerald-600 bg-white text-emerald-700 hover:bg-emerald-50'
+                                  }`}
+                                >
+                                  {isChosen ? 'Selecionado ✓' : 'Selecionar'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 items-start">
-                    <label className="flex items-start gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={includeHelper}
-                        onChange={(e) => setIncludeHelper(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-600"
-                      />
-                      <span className="text-xs text-zinc-800 leading-snug">
-                        <strong>Incluir Ajudante de Carga/Descarga</strong>
-                        <span className="block font-mono text-[11px] text-emerald-700 mt-0.5">
-                          +R$ 40,00
-                        </span>
-                      </span>
-                    </label>
-
+                  <div className="space-y-4 rounded-xl border border-amber-200 bg-amber-50/30 p-4">
                     <div>
                       <label
-                        htmlFor="access-note"
+                        htmlFor="cargo-description"
                         className="block text-xs font-semibold text-zinc-800 mb-1.5"
                       >
-                        Observação de Acesso
+                        Descrição da Carga (Obrigatório)
                       </label>
                       <input
-                        id="access-note"
+                        id="cargo-description"
                         type="text"
-                        value={accessNote}
-                        onChange={(e) => setAccessNote(e.target.value)}
-                        placeholder="Ex: Térreo, Elevador, 2º andar de escada"
-                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+                        value={cargoDescription}
+                        onChange={(e) => setCargoDescription(e.target.value)}
+                        placeholder="Ex: Geladeira, sofá e 4 caixas"
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
                       />
+                    </div>
+
+                    <div>
+                      <span className="block text-xs font-semibold text-zinc-800 mb-1.5">
+                        Porte da Carga
+                      </span>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          onClick={() => setCargoSize('medio')}
+                          className={`rounded-lg border px-3 py-2.5 text-left text-xs transition-colors ${
+                            cargoSize === 'medio'
+                              ? 'border-emerald-600 bg-emerald-50 text-emerald-950 font-semibold'
+                              : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50'
+                          }`}
+                        >
+                          <div>Médio (caixas/eletrodoméstico leve)</div>
+                          <div className="font-mono text-[11px] text-zinc-500 mt-0.5">
+                            +R$ 0,00
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setCargoSize('grande')}
+                          className={`rounded-lg border px-3 py-2.5 text-left text-xs transition-colors ${
+                            cargoSize === 'grande'
+                              ? 'border-emerald-600 bg-emerald-50 text-emerald-950 font-semibold'
+                              : 'border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50'
+                          }`}
+                        >
+                          <div>Grande/Volumoso (móveis/geladeira)</div>
+                          <div className="font-mono text-[11px] text-emerald-700 mt-0.5">
+                            +R$ 25,00
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 items-start">
+                      <label className="flex items-start gap-2.5 rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={includeHelper}
+                          onChange={(e) => setIncludeHelper(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 rounded border-zinc-300 text-emerald-600 focus:ring-emerald-600"
+                        />
+                        <span className="text-xs text-zinc-800 leading-snug">
+                          <strong>Incluir Ajudante de Carga/Descarga</strong>
+                          <span className="block font-mono text-[11px] text-emerald-700 mt-0.5">
+                            +R$ 40,00
+                          </span>
+                        </span>
+                      </label>
+
+                      <div>
+                        <label
+                          htmlFor="access-note"
+                          className="block text-xs font-semibold text-zinc-800 mb-1.5"
+                        >
+                          Observação de Acesso
+                        </label>
+                        <input
+                          id="access-note"
+                          type="text"
+                          value={accessNote}
+                          onChange={(e) => setAccessNote(e.target.value)}
+                          placeholder="Ex: Térreo, Elevador, 2º andar de escada"
+                          className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -2295,16 +2663,29 @@ export function MerchantPanel({
             <div className="flex flex-wrap items-start justify-between gap-2 border-b border-zinc-100 pb-4">
               <div>
                 <p className="text-xs font-medium text-emerald-700">
-                  3. Simulação de Valor e Veículo · {selectedModalRule.label}
+                  3. Simulação de Valor e Veículo ·{' '}
+                  {orderType === 'frete' && selectedFleetOffer
+                    ? `${selectedFleetOffer.vehicle.category} (${selectedFleetOffer.companyDisplayName})`
+                    : selectedModalRule.label}
                 </p>
                 <h3 className="font-display text-lg font-semibold text-zinc-900">
                   Resumo do Cálculo (Simulação)
                 </h3>
               </div>
               <span className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-[11px] font-semibold text-zinc-800">
-                Modal: {selectedModalRule.shortLabel}
+                {orderType === 'frete' && selectedFleetOffer
+                  ? selectedFleetOffer.vehicle.model
+                  : `Modal: ${selectedModalRule.shortLabel}`}
               </span>
             </div>
+
+            {(!hasOriginInput ||
+              !hasDestinationInput ||
+              (orderType !== 'rota' && distanceKm <= 0)) && (
+              <div className="rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-3.5 py-2.5 text-xs text-zinc-600">
+                Preencha a <strong>Origem</strong> e o <strong>Destino</strong> para liberar a simulação exata da rota e comparar valores.
+              </div>
+            )}
 
             <div className="space-y-3 text-sm">
               {orderType === 'rapida' && (
@@ -2342,23 +2723,26 @@ export function MerchantPanel({
                 </div>
               )}
 
-              {orderType === 'frete' && (
+              {orderType === 'frete' && selectedFleetOffer ? (
                 <>
-                  <div className="flex items-center justify-between text-zinc-600">
-                    <span>
-                      Base {selectedModalRule.shortLabel} (até {pricing.baseKm} km)
-                    </span>
-                    <span className="font-mono font-medium text-zinc-900 tabular-nums">
-                      {formatBRL(pricing.baseComponent)}
-                    </span>
+                  <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950">
+                    Veículo selecionado: <strong>{selectedFleetOffer.vehicle.category} · {selectedFleetOffer.vehicle.model}</strong> ({selectedFleetOffer.companyDisplayName})
                   </div>
+                  {selectedFleetOffer.calc.baseFee > 0 && (
+                    <div className="flex items-center justify-between text-zinc-600">
+                      <span>Taxa base do veículo</span>
+                      <span className="font-mono font-medium text-zinc-900 tabular-nums">
+                        {formatBRL(selectedFleetOffer.calc.baseFee)}
+                      </span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between text-zinc-600">
                     <span>
-                      Km adicional ({pricing.extraKm.toLocaleString('pt-BR')} km ×{' '}
-                      {formatBRL(pricing.perKmRate)}/km)
+                      Percurso ({selectedFleetOffer.calc.safeDistanceKm.toLocaleString('pt-BR')} km ×{' '}
+                      {formatBRL(selectedFleetOffer.vehicle.costPerKm)}/km)
                     </span>
                     <span className="font-mono font-medium text-zinc-900 tabular-nums">
-                      {formatBRL(pricing.extraDistanceComponent)}
+                      {formatBRL(selectedFleetOffer.calc.distanceCharge)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between text-zinc-600">
@@ -2376,6 +2760,42 @@ export function MerchantPanel({
                     </span>
                   </div>
                 </>
+              ) : (
+                orderType === 'frete' && (
+                  <>
+                    <div className="flex items-center justify-between text-zinc-600">
+                      <span>
+                        Base {selectedModalRule.shortLabel} (até {pricing.baseKm} km)
+                      </span>
+                      <span className="font-mono font-medium text-zinc-900 tabular-nums">
+                        {formatBRL(pricing.baseComponent)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-zinc-600">
+                      <span>
+                        Km adicional ({pricing.extraKm.toLocaleString('pt-BR')} km ×{' '}
+                        {formatBRL(pricing.perKmRate)}/km)
+                      </span>
+                      <span className="font-mono font-medium text-zinc-900 tabular-nums">
+                        {formatBRL(pricing.extraDistanceComponent)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-zinc-600">
+                      <span>
+                        Porte ({cargoSize === 'grande' ? 'Grande/Volumoso' : 'Médio'})
+                      </span>
+                      <span className="font-mono font-medium text-zinc-900 tabular-nums">
+                        {formatBRL(pricing.cargoSizeComponent)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-zinc-600">
+                      <span>Ajudante de carga/descarga</span>
+                      <span className="font-mono font-medium text-zinc-900 tabular-nums">
+                        {formatBRL(pricing.helperComponent)}
+                      </span>
+                    </div>
+                  </>
+                )
               )}
 
               <div className="space-y-2.5 border-t border-zinc-200 pt-3">
