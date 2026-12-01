@@ -1,7 +1,11 @@
 import { isSupabaseConfigured, supabase } from './supabase';
 import { compressImageToBlob } from '../utils/imageCompression';
+import { CourierDocumentFileMeta, CourierDocumentKey } from '../types';
 
 export type StorageMediaFolder = 'profiles' | 'products';
+
+export const COURIER_DOCS_BUCKET = 'documentos-entregadores';
+const MAX_COURIER_DOC_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
 const DEFAULT_BUCKET_CANDIDATES = [
   'rotajusta-media',
@@ -158,3 +162,206 @@ export async function uploadImageToSupabaseStorage(params: {
   );
   return dataUrl;
 }
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () =>
+      reject(new Error('Não foi possível ler o arquivo selecionado.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function isAllowedCourierDocumentFile(file: File): {
+  allowed: boolean;
+  isPdf: boolean;
+} {
+  const mime = (file.type || '').toLowerCase();
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const isPdf = mime === 'application/pdf' || ext === 'pdf';
+  const isImage =
+    mime.startsWith('image/') ||
+    ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'].includes(ext);
+  return {
+    allowed: isPdf || isImage,
+    isPdf,
+  };
+}
+
+/**
+ * Envia foto ou PDF do documento do entregador para o bucket privado
+ * "documentos-entregadores" no Supabase Storage, sem exposição pública.
+ */
+export async function uploadCourierDocumentToPrivateStorage(params: {
+  file: File;
+  ownerId: string;
+  docKey: CourierDocumentKey;
+  label: string;
+}): Promise<CourierDocumentFileMeta> {
+  if (params.file.size > MAX_COURIER_DOC_SIZE_BYTES) {
+    throw new Error(
+      'Arquivo muito grande. Envie uma imagem ou PDF com no máximo 10 MB.'
+    );
+  }
+
+  const { allowed, isPdf } = isAllowedCourierDocumentFile(params.file);
+  if (!allowed) {
+    throw new Error(
+      'Formato inválido. Envie apenas foto (JPG, PNG, WEBP) ou arquivo PDF.'
+    );
+  }
+
+  let uploadBlob: Blob = params.file;
+  let contentType = params.file.type || (isPdf ? 'application/pdf' : 'image/jpeg');
+  let ext = isPdf ? 'pdf' : 'jpg';
+  let compressedFallbackDataUrl: string | undefined;
+
+  if (!isPdf) {
+    try {
+      const compressed = await compressImageToBlob(params.file, 1280, 0.82);
+      uploadBlob = compressed.blob;
+      contentType = 'image/jpeg';
+      ext = 'jpg';
+      compressedFallbackDataUrl = compressed.dataUrl;
+    } catch {
+      uploadBlob = params.file;
+      ext = (params.file.name.split('.').pop() || 'jpg')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '') || 'jpg';
+    }
+  }
+
+  const safeOwner = sanitizePathSegment(params.ownerId);
+  const safeDocKey = sanitizePathSegment(params.docKey);
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
+  const path = `${safeOwner}/${safeDocKey}-${Date.now()}-${rand}.${ext}`;
+  const uploadedAt = new Date().toISOString();
+
+  if (isSupabaseConfigured) {
+    let uploadSucceeded = false;
+
+    const { error: initialError } = await supabase.storage
+      .from(COURIER_DOCS_BUCKET)
+      .upload(path, uploadBlob, {
+        contentType,
+        cacheControl: '300',
+        upsert: true,
+      });
+
+    if (!initialError) {
+      uploadSucceeded = true;
+    } else {
+      const msg = (initialError.message || '').toLowerCase();
+      if (msg.includes('not found') || msg.includes('bucket')) {
+        try {
+          const { error: createErr } = await supabase.storage.createBucket(
+            COURIER_DOCS_BUCKET,
+            {
+              public: false,
+              fileSizeLimit: MAX_COURIER_DOC_SIZE_BYTES,
+            }
+          );
+          if (
+            !createErr ||
+            createErr.message?.toLowerCase().includes('already')
+          ) {
+            const { error: retryErr } = await supabase.storage
+              .from(COURIER_DOCS_BUCKET)
+              .upload(path, uploadBlob, {
+                contentType,
+                cacheControl: '300',
+                upsert: true,
+              });
+            if (!retryErr) {
+              uploadSucceeded = true;
+            }
+          }
+        } catch {
+          // Ignore bucket creation permissions if managed in Supabase Dashboard
+        }
+      }
+    }
+
+    if (uploadSucceeded) {
+      return {
+        docKey: params.docKey,
+        label: params.label,
+        bucket: COURIER_DOCS_BUCKET,
+        path,
+        fileName: params.file.name,
+        mimeType: contentType,
+        sizeBytes: uploadBlob.size,
+        uploadedAt,
+      };
+    }
+  }
+
+  // Fallback seguro caso o bucket privado ainda não possua política RLS para upload anônimo
+  let fallbackDataUrl = compressedFallbackDataUrl;
+  if (!fallbackDataUrl && uploadBlob.size <= 350 * 1024) {
+    fallbackDataUrl = await readBlobAsDataUrl(uploadBlob);
+  }
+
+  if (!fallbackDataUrl) {
+    throw new Error(
+      'Não foi possível gravar o documento no bucket privado "documentos-entregadores". Verifique as permissões do Supabase Storage ou envie uma imagem de até 350 KB.'
+    );
+  }
+
+  return {
+    docKey: params.docKey,
+    label: params.label,
+    bucket: COURIER_DOCS_BUCKET,
+    path,
+    fileName: params.file.name,
+    mimeType: contentType,
+    sizeBytes: uploadBlob.size,
+    uploadedAt,
+    fallbackDataUrl,
+  };
+}
+
+/**
+ * Gera um link seguro temporário (Signed URL válida por tempo limitado) para o Admin
+ * visualizar o documento privado armazenado em "documentos-entregadores".
+ */
+export async function createCourierDocumentSignedUrl(
+  doc: CourierDocumentFileMeta,
+  expiresInSeconds = 300
+): Promise<{
+  url: string;
+  expiresInSeconds: number;
+  isTemporarySignedUrl: boolean;
+}> {
+  if (isSupabaseConfigured && doc.path) {
+    const targetBucket = doc.bucket || COURIER_DOCS_BUCKET;
+    const { data, error } = await supabase.storage
+      .from(targetBucket)
+      .createSignedUrl(doc.path, expiresInSeconds);
+
+    if (!error && data?.signedUrl) {
+      return {
+        url: data.signedUrl,
+        expiresInSeconds,
+        isTemporarySignedUrl: true,
+      };
+    }
+  }
+
+  if (doc.fallbackDataUrl) {
+    return {
+      url: doc.fallbackDataUrl,
+      expiresInSeconds,
+      isTemporarySignedUrl: false,
+    };
+  }
+
+  throw new Error(
+    'Não foi possível gerar o link seguro temporário para este documento.'
+  );
+}
+

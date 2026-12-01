@@ -97,6 +97,7 @@ import {
   OrderStatusBadge,
   PaymentStatusBadge,
   PropulsionTag,
+  VerifiedSealBadge,
 } from './EvBadge';
 import { PixQrCodeSettlement } from './PixQrCodeSettlement';
 import { PortoAlegreMap } from './PortoAlegreMap';
@@ -2380,6 +2381,7 @@ export function CourierBoard({
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <ApprovalStatusBadge status={activeCourier.approvalStatus} />
+                    {activeCourier.isVerified && <VerifiedSealBadge compact />}
                     <PropulsionTag propulsion={activeCourier.propulsion} />
                     {activeCourier.vehicleType === 'Bike' ? (
                       <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">

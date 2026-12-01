@@ -264,7 +264,8 @@ export function AuthScreen({
       }
 
       if (
-        profile.approvalStatus === 'Aguardando Aprovação' &&
+        (profile.approvalStatus === 'Aguardando Aprovação' ||
+          profile.approvalStatus === 'Em Análise de Documentos') &&
         profile.role !== 'lojista'
       ) {
         setPendingProfile(profile);
@@ -756,6 +757,8 @@ export function AuthScreen({
   // Friendly Pending Analysis View (PJ Lojista or Entregador)
   if (pendingProfile) {
     const isPendingPjProfile = pendingProfile.personType === 'PJ';
+    const isDocsReview =
+      pendingProfile.approvalStatus === 'Em Análise de Documentos';
     return (
       <div className="min-h-screen bg-zinc-50 flex flex-col justify-center px-4 py-10">
         <div className="mx-auto w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-7 space-y-5 shadow-xs text-center">
@@ -769,16 +772,20 @@ export function AuthScreen({
 
           <div className="space-y-2">
             <p className="text-xs font-semibold text-emerald-700">
-              Porto Alegre (RS) · Análise Cadastral
+              Porto Alegre (RS) · {isDocsReview ? 'Validação de Documentos' : 'Análise Cadastral'}
             </p>
             <h1 className="font-display text-xl font-bold text-zinc-900">
               {isPendingPjProfile
                 ? 'Cadastro PJ Recebido — Em Análise'
+                : isDocsReview
+                ? 'Documentação em Análise'
                 : 'Cadastro em Análise'}
             </h1>
             <p className="text-sm text-zinc-700 leading-relaxed">
               {isPendingPjProfile
                 ? 'Seu cadastro empresarial foi recebido e está em análise para liberação da vitrine/loja. Enquanto estiver pendente de aprovação no Admin, a criação e edição de produtos e a vitrine pública permanecem bloqueadas.'
+                : isDocsReview
+                ? 'Seus documentos foram enviados com segurança para nosso armazenamento privado e estão em validação interna. Assim que aprovados no Admin, seu selo Verificado e o mural de entregas serão liberados.'
                 : 'Seu cadastro está em análise pela equipe RotaJusta de Porto Alegre. Assim que aprovado, seu mural de entregas será liberado.'}
             </p>
           </div>

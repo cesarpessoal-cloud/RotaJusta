@@ -1,7 +1,7 @@
 import { LogOut, Shield, ShieldCheck, UserCog } from 'lucide-react';
 import { Profile } from '../types';
 import { CourierAvatar } from './CourierAvatar';
-import { PropulsionTag } from './EvBadge';
+import { PropulsionTag, VerifiedSealBadge } from './EvBadge';
 import { PWAInstallButton } from './PWAInstallButton';
 import { RotaJustaLogo } from './RotaJustaLogo';
 
@@ -110,6 +110,11 @@ export function Header({
               </div>
               <div className="flex items-center justify-end gap-1.5 mt-0.5">
                 <span className="text-[11px] text-zinc-500">{roleSummary}</span>
+                {currentUser.isVerified && (
+                  <span className="hidden lg:inline-flex">
+                    <VerifiedSealBadge compact />
+                  </span>
+                )}
                 {currentUser.propulsion && (
                   <span className="hidden lg:inline-flex">
                     <PropulsionTag propulsion={currentUser.propulsion} />

@@ -4,12 +4,15 @@ import {
   ArrowRight,
   Bike,
   CheckCircle2,
+  FileCheck2,
+  FileUp,
   KeyRound,
   Loader2,
   Lock,
   Mail,
   ShieldCheck,
   Store,
+  UploadCloud,
   User,
   X,
 } from 'lucide-react';
@@ -18,7 +21,15 @@ import {
   fetchVipInviteByTokenInSupabase,
   VipInviteDetails,
 } from '../lib/supabaseService';
-import { Profile, PropulsionType, VehicleType } from '../types';
+import { uploadCourierDocumentToPrivateStorage } from '../lib/supabaseStorage';
+import {
+  CourierDocumentFileMeta,
+  CourierDocumentKey,
+  CourierDocumentsBundle,
+  Profile,
+  PropulsionType,
+  VehicleType,
+} from '../types';
 import { StructuredAddressValue } from '../utils/addressLookup';
 import {
   OTHER_BUSINESS_SEGMENT_OPTION,
@@ -26,10 +37,7 @@ import {
 } from '../utils/businessSegments';
 import { isValidBrazilianPlate } from '../utils/courierIdentity';
 import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
-import {
-  getPropulsionOptionsForVehicle,
-  VEHICLE_CATEGORIES,
-} from '../utils/vehicleCompatibility';
+import { getPropulsionOptionsForVehicle } from '../utils/vehicleCompatibility';
 import { AddressAutocompleteFields } from './AddressAutocompleteFields';
 import { BrandLogo } from './BrandLogo';
 import { BusinessSegmentField } from './BusinessSegmentField';
@@ -80,6 +88,12 @@ export function VipInviteCompletionModal({
   const [vehicleColor, setVehicleColor] = useState<string>('');
   const [plate, setPlate] = useState<string>('');
   const [pixKey, setPixKey] = useState<string>('');
+
+  // Private document uploads ("documentos-entregadores")
+  const [courierDocs, setCourierDocs] = useState<CourierDocumentsBundle>({});
+  const [uploadingDocKey, setUploadingDocKey] =
+    useState<CourierDocumentKey | null>(null);
+  const [docUploadError, setDocUploadError] = useState<string | null>(null);
 
   const [acceptedTerms, setAcceptedTerms] = useState<boolean>(false);
   const [legalModalTab, setLegalModalTab] = useState<LegalDocTab | null>(null);
@@ -138,6 +152,39 @@ export function VipInviteCompletionModal({
     }
   };
 
+  const handleCourierDocumentUpload = async (
+    docKey: CourierDocumentKey,
+    label: string,
+    file?: File | null
+  ) => {
+    if (!file || !invite) return;
+    setDocUploadError(null);
+    setSubmitError(null);
+    setUploadingDocKey(docKey);
+    try {
+      const uploadedMeta: CourierDocumentFileMeta =
+        await uploadCourierDocumentToPrivateStorage({
+          file,
+          ownerId: invite.id || invite.token,
+          docKey,
+          label,
+        });
+      setCourierDocs((prev) => ({
+        ...prev,
+        [docKey]: uploadedMeta,
+        lgpdAcceptedAt: new Date().toISOString(),
+      }));
+    } catch (err) {
+      setDocUploadError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível enviar este documento para o armazenamento privado.'
+      );
+    } finally {
+      setUploadingDocKey(null);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!invite) return;
@@ -188,6 +235,12 @@ export function VipInviteCompletionModal({
     }
 
     if (isCourier) {
+      if (uploadingDocKey) {
+        setSubmitError(
+          'Aguarde a conclusão do envio do documento para o armazenamento seguro.'
+        );
+        return;
+      }
       if (!vehicleModel.trim() || !vehicleColor.trim()) {
         setSubmitError(
           'Selecione a marca/modelo e a cor do seu veículo para concluir o cadastro.'
@@ -200,11 +253,24 @@ export function VipInviteCompletionModal({
         );
         return;
       }
+      if (
+        !courierDocs.cnhOuRg ||
+        !courierDocs.comprovanteResidencia ||
+        !courierDocs.selfieDocumento ||
+        (vehicleType !== 'Bike' && !courierDocs.crlv)
+      ) {
+        setSubmitError(
+          vehicleType === 'Bike'
+            ? 'Envie os documentos obrigatórios: RG/CNH, Comprovante de Residência e Selfie com documento.'
+            : 'Envie todos os 4 documentos obrigatórios: CNH, CRLV do veículo, Comprovante de Residência e Selfie com documento.'
+        );
+        return;
+      }
     }
 
     if (!acceptedTerms) {
       setSubmitError(
-        'Para ativar sua conta, concorde com os Termos de Uso e Política de Privacidade do Rota Justa.'
+        'Para concluir seu cadastro, concorde com os Termos de Uso e Política de Privacidade do Rota Justa.'
       );
       return;
     }
@@ -240,6 +306,14 @@ export function VipInviteCompletionModal({
             ? plate.trim().toUpperCase()
             : undefined,
         pixKey: isCourier ? pixKey.trim() || undefined : undefined,
+        courierDocuments: isCourier
+          ? {
+              ...courierDocs,
+              lgpdAcceptedAt:
+                courierDocs.lgpdAcceptedAt || new Date().toISOString(),
+              submittedAt: new Date().toISOString(),
+            }
+          : undefined,
         acceptsMarketing: true,
       });
 
@@ -584,19 +658,31 @@ export function VipInviteCompletionModal({
                   </div>
                 )}
 
-              {/* Courier Extra Details */}
+              {/* Courier Extra Details: Documentação e Veículo */}
               {invite.profileCategory === 'entregador' && (
-                <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3.5">
-                  <p className="text-xs font-bold text-zinc-800">
-                    Dados do veículo e recebimento Pix
-                  </p>
+                <div className="rounded-xl border border-emerald-200/80 bg-zinc-50/80 p-4 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 pb-2.5">
+                    <div>
+                      <p className="text-sm font-bold text-zinc-900">
+                        Documentação e Veículo
+                      </p>
+                      <p className="text-[11px] text-zinc-500">
+                        Informe o veículo e envie os documentos obrigatórios para validação interna.
+                      </p>
+                    </div>
+                    <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                      <Lock className="h-3 w-3" aria-hidden="true" />
+                      <span>Bucket Privado</span>
+                    </span>
+                  </div>
+
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                       <label
                         htmlFor="vip-complete-vehicle"
                         className="block text-xs font-semibold text-zinc-700 mb-1"
                       >
-                        Categoria do Veículo *
+                        Tipo de Veículo *
                       </label>
                       <select
                         id="vip-complete-vehicle"
@@ -606,11 +692,14 @@ export function VipInviteCompletionModal({
                         }
                         className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 focus:border-emerald-600 focus:outline-none"
                       >
-                        {VEHICLE_CATEGORIES.map((cat) => (
-                          <option key={cat} value={cat}>
-                            {cat}
-                          </option>
-                        ))}
+                        <option value="Moto">Moto</option>
+                        <option value="Carro Pequeno (Passeio)">
+                          Carro / Fiorino
+                        </option>
+                        <option value="Utilitário / Picape / Van">
+                          Van / Utilitário
+                        </option>
+                        <option value="Bike">Bicicleta</option>
                       </select>
                     </div>
                     <div>
@@ -665,6 +754,158 @@ export function VipInviteCompletionModal({
                       placeholder="CPF, Telefone, E-mail ou Chave Aleatória"
                       className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
                     />
+                  </div>
+
+                  {/* Mandatory Document Uploads (foto ou PDF) */}
+                  <div className="space-y-2.5 pt-1">
+                    <p className="text-xs font-bold text-zinc-800">
+                      Envio obrigatório de documentos (Foto ou PDF · máx. 10 MB)
+                    </p>
+
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {(
+                        [
+                          {
+                            key: 'cnhOuRg' as CourierDocumentKey,
+                            label:
+                              vehicleType === 'Bike'
+                                ? 'RG ou CNH (Bicicleta)'
+                                : 'CNH (Habilitação)',
+                            hint:
+                              vehicleType === 'Bike'
+                                ? 'Frente e verso legível'
+                                : 'CNH ativa com foto visível',
+                            required: true,
+                          },
+                          {
+                            key: 'crlv' as CourierDocumentKey,
+                            label: 'CRLV do Veículo',
+                            hint:
+                              vehicleType === 'Bike'
+                                ? 'Dispensado para Bicicleta'
+                                : 'Documento atualizado do veículo',
+                            required: vehicleType !== 'Bike',
+                          },
+                          {
+                            key: 'comprovanteResidencia' as CourierDocumentKey,
+                            label: 'Comprovante de Residência',
+                            hint: 'Água, luz, internet ou fatura recente',
+                            required: true,
+                          },
+                          {
+                            key: 'selfieDocumento' as CourierDocumentKey,
+                            label: 'Selfie com Documento',
+                            hint: 'Rosto visível segurando o RG/CNH',
+                            required: true,
+                          },
+                        ] as const
+                      ).map((docItem) => {
+                        const uploaded = courierDocs[docItem.key];
+                        const isUploadingThis = uploadingDocKey === docItem.key;
+                        const isDisabled =
+                          docItem.key === 'crlv' && vehicleType === 'Bike';
+
+                        return (
+                          <label
+                            key={docItem.key}
+                            htmlFor={`vip-doc-${docItem.key}`}
+                            className={`flex flex-col justify-between rounded-xl border p-3 transition-colors ${
+                              isDisabled
+                                ? 'border-zinc-200 bg-zinc-100/70 opacity-65 cursor-not-allowed'
+                                : uploaded
+                                ? 'border-emerald-300 bg-emerald-50/70 cursor-pointer hover:bg-emerald-50'
+                                : 'border-zinc-300 bg-white cursor-pointer hover:border-emerald-500'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-zinc-900">
+                                  {docItem.label}{' '}
+                                  {docItem.required && (
+                                    <span className="text-red-600">*</span>
+                                  )}
+                                </p>
+                                <p className="text-[11px] text-zinc-500 mt-0.5">
+                                  {docItem.hint}
+                                </p>
+                              </div>
+                              {isUploadingThis ? (
+                                <Loader2
+                                  className="h-4 w-4 animate-spin text-emerald-600 shrink-0"
+                                  aria-hidden="true"
+                                />
+                              ) : uploaded ? (
+                                <FileCheck2
+                                  className="h-4 w-4 text-emerald-600 shrink-0"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <UploadCloud
+                                  className="h-4 w-4 text-zinc-400 shrink-0"
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </div>
+
+                            <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px]">
+                              {isDisabled ? (
+                                <span className="text-zinc-500 font-medium">
+                                  Não exigido para Bicicleta
+                                </span>
+                              ) : uploaded ? (
+                                <span className="truncate font-medium text-emerald-800">
+                                  Enviado: {uploaded.fileName}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                                  <FileUp className="h-3 w-3" aria-hidden="true" />
+                                  <span>Selecionar foto ou PDF</span>
+                                </span>
+                              )}
+                            </div>
+
+                            <input
+                              id={`vip-doc-${docItem.key}`}
+                              type="file"
+                              accept="image/*,.pdf,application/pdf"
+                              disabled={isDisabled || Boolean(uploadingDocKey)}
+                              className="sr-only"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                void handleCourierDocumentUpload(
+                                  docItem.key,
+                                  docItem.label,
+                                  file
+                                );
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+
+                    {docUploadError && (
+                      <p
+                        role="alert"
+                        className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-medium text-red-700"
+                      >
+                        {docUploadError}
+                      </p>
+                    )}
+
+                    {/* LGPD Short Security Notice */}
+                    <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-950">
+                      <ShieldCheck
+                        className="h-4 w-4 text-emerald-700 shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <span>
+                        <strong>Privacidade LGPD:</strong> seus documentos são salvos em
+                        armazenamento privado criptografado apenas para validação interna de
+                        segurança do Rota Justa, sem exibição pública.
+                      </span>
+                    </div>
                   </div>
                 </div>
               )}
@@ -729,7 +970,7 @@ export function VipInviteCompletionModal({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || Boolean(uploadingDocKey)}
                   className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60"
                 >
                   {isSubmitting ? (
@@ -738,11 +979,19 @@ export function VipInviteCompletionModal({
                         className="h-4 w-4 animate-spin"
                         aria-hidden="true"
                       />
-                      <span>Ativando conta...</span>
+                      <span>
+                        {invite.profileCategory === 'entregador'
+                          ? 'Enviando documentos...'
+                          : 'Ativando conta...'}
+                      </span>
                     </>
                   ) : (
                     <>
-                      <span>Ativar conta e entrar</span>
+                      <span>
+                        {invite.profileCategory === 'entregador'
+                          ? 'Enviar documentos e concluir'
+                          : 'Ativar conta e entrar'}
+                      </span>
                       <ArrowRight className="h-4 w-4" aria-hidden="true" />
                     </>
                   )}

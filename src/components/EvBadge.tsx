@@ -1,7 +1,9 @@
 import {
+  BadgeCheck,
   Bike,
   CheckCircle2,
   Clock,
+  FileSearch,
   Fuel,
   PackageCheck,
   QrCode,
@@ -159,6 +161,14 @@ export function ApprovalStatusBadge({ status }: { status: ApprovalStatus }) {
       </span>
     );
   }
+  if (status === 'Em Análise de Documentos') {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-900 whitespace-nowrap shrink-0">
+        <FileSearch className="h-3.5 w-3.5 text-sky-600 shrink-0" aria-hidden="true" />
+        <span>Em Análise de Documentos</span>
+      </span>
+    );
+  }
   if (status === 'Bloqueado') {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-800 whitespace-nowrap shrink-0">
@@ -171,6 +181,20 @@ export function ApprovalStatusBadge({ status }: { status: ApprovalStatus }) {
     <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 whitespace-nowrap shrink-0">
       <Clock className="h-3.5 w-3.5 text-amber-600 shrink-0" aria-hidden="true" />
       <span>Aguardando Aprovação</span>
+    </span>
+  );
+}
+
+export function VerifiedSealBadge({ compact = false }: { compact?: boolean }) {
+  return (
+    <span
+      title="Entregador com documentação conferida e aprovada pelo Rota Justa"
+      className={`inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-600 font-bold text-white whitespace-nowrap shrink-0 shadow-xs ${
+        compact ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-xs'
+      }`}
+    >
+      <BadgeCheck className="h-3.5 w-3.5 text-white shrink-0" aria-hidden="true" />
+      <span>Verificado</span>
     </span>
   );
 }

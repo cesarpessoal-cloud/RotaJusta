@@ -23,7 +23,39 @@ export type PropulsionType =
   | 'Propulsão Humana (Convencional)'
   | 'Elétrica / Pedal Assistido (E-Bike)';
 
-export type ApprovalStatus = 'Aguardando Aprovação' | 'Aprovado' | 'Bloqueado';
+export type ApprovalStatus =
+  | 'Aguardando Aprovação'
+  | 'Em Análise de Documentos'
+  | 'Aprovado'
+  | 'Bloqueado';
+
+export type CourierDocumentKey =
+  | 'cnhOuRg'
+  | 'crlv'
+  | 'comprovanteResidencia'
+  | 'selfieDocumento';
+
+export interface CourierDocumentFileMeta {
+  docKey: CourierDocumentKey;
+  label: string;
+  bucket: string;
+  path: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes?: number;
+  uploadedAt: string;
+  fallbackDataUrl?: string;
+}
+
+export interface CourierDocumentsBundle {
+  cnhOuRg?: CourierDocumentFileMeta;
+  crlv?: CourierDocumentFileMeta;
+  comprovanteResidencia?: CourierDocumentFileMeta;
+  selfieDocumento?: CourierDocumentFileMeta;
+  lgpdAcceptedAt?: string;
+  submittedAt?: string;
+  verifiedAt?: string;
+}
 
 export type CargoSize = 'medio' | 'grande';
 
@@ -169,6 +201,10 @@ export interface Profile {
   ratingCount?: number;
   isOnline?: boolean;
   approvalStatus: ApprovalStatus;
+  accountStatusRaw?: string;
+  isVerified?: boolean;
+  verifiedAt?: string;
+  courierDocuments?: CourierDocumentsBundle;
   storefront?: MerchantStorefrontConfig;
   isVipLead?: boolean;
   vipCategory?: string;

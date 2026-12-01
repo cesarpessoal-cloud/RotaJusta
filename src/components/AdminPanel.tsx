@@ -10,8 +10,12 @@ import {
   Copy,
   Database,
   Download,
+  ExternalLink,
   Eye,
+  FileText,
   KeyRound,
+  Loader2,
+  Lock,
   Mail,
   MailCheck,
   MessageCircle,
@@ -33,6 +37,7 @@ import {
 import { AdminProfileUpdateInput } from '../lib/supabaseService';
 import {
   ApprovalStatus,
+  CourierDocumentFileMeta,
   Order,
   PaymentStatus,
   PersonType,
@@ -54,7 +59,10 @@ import {
   isValidBrazilianPlate,
 } from '../utils/courierIdentity';
 import { getFipeGroupForVehicleType } from '../utils/fipeApi';
-import { uploadImageToSupabaseStorage } from '../lib/supabaseStorage';
+import {
+  createCourierDocumentSignedUrl,
+  uploadImageToSupabaseStorage,
+} from '../lib/supabaseStorage';
 import {
   formatCnpjMask,
   formatCpfMask,
@@ -104,6 +112,7 @@ import {
   OrderStatusBadge,
   PaymentStatusBadge,
   PropulsionTag,
+  VerifiedSealBadge,
 } from './EvBadge';
 import { RatingBadge } from './RatingWidgets';
 import { RotaJustaLogo } from './RotaJustaLogo';
@@ -152,6 +161,25 @@ function getProfileCategory(
     return 'pf';
   }
   return 'pj';
+}
+
+function getOrderedCourierDocuments(
+  profile: Profile
+): CourierDocumentFileMeta[] {
+  const docs = profile.courierDocuments;
+  if (!docs) return [];
+  const items: CourierDocumentFileMeta[] = [];
+  if (docs.cnhOuRg) items.push(docs.cnhOuRg);
+  if (docs.crlv) items.push(docs.crlv);
+  if (docs.comprovanteResidencia) items.push(docs.comprovanteResidencia);
+  if (docs.selfieDocumento) items.push(docs.selfieDocumento);
+  return items;
+}
+
+function isPendingStatus(status: ApprovalStatus): boolean {
+  return (
+    status === 'Aguardando Aprovação' || status === 'Em Análise de Documentos'
+  );
 }
 
 export function AdminPanel({
@@ -251,6 +279,20 @@ export function AdminPanel({
   // View Details Modal state
   const [viewingProfile, setViewingProfile] = useState<Profile | null>(null);
 
+  // Secure Temporary Signed Document Preview state
+  const [signedDocPreview, setSignedDocPreview] = useState<{
+    profileName: string;
+    doc: CourierDocumentFileMeta;
+    url: string;
+    expiresInSeconds: number;
+    isTemporarySignedUrl: boolean;
+  } | null>(null);
+  const [loadingDocKey, setLoadingDocKey] = useState<string | null>(null);
+  const [docPreviewError, setDocPreviewError] = useState<string | null>(null);
+  const [approvingProfileId, setApprovingProfileId] = useState<string | null>(
+    null
+  );
+
   // Delete Confirmation Modal state
   const [deletingProfile, setDeletingProfile] = useState<Profile | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -264,7 +306,7 @@ export function AdminPanel({
   }, [platformPixKey]);
 
   const pendingProfiles = useMemo(
-    () => profiles.filter((p) => p.approvalStatus === 'Aguardando Aprovação'),
+    () => profiles.filter((p) => isPendingStatus(p.approvalStatus)),
     [profiles]
   );
 
@@ -422,17 +464,13 @@ export function AdminPanel({
 
   const pendingCadastrosCount = useMemo(
     () =>
-      cadastrosProfiles.filter(
-        (p) => p.approvalStatus === 'Aguardando Aprovação'
-      ).length,
+      cadastrosProfiles.filter((p) => isPendingStatus(p.approvalStatus)).length,
     [cadastrosProfiles]
   );
 
   const pendingCouriersCount = useMemo(
     () =>
-      courierProfiles.filter(
-        (p) => p.approvalStatus === 'Aguardando Aprovação'
-      ).length,
+      courierProfiles.filter((p) => isPendingStatus(p.approvalStatus)).length,
     [courierProfiles]
   );
 
@@ -456,7 +494,7 @@ export function AdminPanel({
     let approved = 0;
     let blocked = 0;
     for (const p of cadastrosProfiles) {
-      if (p.approvalStatus === 'Aguardando Aprovação') pending += 1;
+      if (isPendingStatus(p.approvalStatus)) pending += 1;
       else if (p.approvalStatus === 'Aprovado') approved += 1;
       else if (p.approvalStatus === 'Bloqueado') blocked += 1;
     }
@@ -465,18 +503,21 @@ export function AdminPanel({
 
   const courierStatusCounts = useMemo(() => {
     let online = 0;
+    let inAnalysis = 0;
     let pending = 0;
     let approved = 0;
     let blocked = 0;
     for (const p of courierProfiles) {
       if (p.approvalStatus === 'Aprovado' && Boolean(p.isOnline)) online += 1;
-      if (p.approvalStatus === 'Aguardando Aprovação') pending += 1;
+      if (p.approvalStatus === 'Em Análise de Documentos') inAnalysis += 1;
+      else if (p.approvalStatus === 'Aguardando Aprovação') pending += 1;
       else if (p.approvalStatus === 'Aprovado') approved += 1;
       else if (p.approvalStatus === 'Bloqueado') blocked += 1;
     }
     return {
       all: courierProfiles.length,
       online,
+      inAnalysis,
       pending,
       approved,
       blocked,
@@ -907,11 +948,59 @@ export function AdminPanel({
     return 'Entregador / Motorista (PF)';
   };
 
+  const handleOpenCourierDocument = async (
+    profile: Profile,
+    doc: CourierDocumentFileMeta
+  ) => {
+    const key = `${profile.id}:${doc.docKey}`;
+    setDocPreviewError(null);
+    setLoadingDocKey(key);
+    try {
+      const signed = await createCourierDocumentSignedUrl(doc, 300);
+      setSignedDocPreview({
+        profileName: profile.businessName || profile.name,
+        doc,
+        url: signed.url,
+        expiresInSeconds: signed.expiresInSeconds,
+        isTemporarySignedUrl: signed.isTemporarySignedUrl,
+      });
+    } catch (err) {
+      setDocPreviewError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível gerar o link seguro temporário do documento.'
+      );
+    } finally {
+      setLoadingDocKey(null);
+    }
+  };
+
+  const handleOneClickApproveCourier = async (profileId: string) => {
+    setApprovingProfileId(profileId);
+    try {
+      await onUpdateApproval(profileId, 'Aprovado');
+      if (viewingProfile?.id === profileId) {
+        setViewingProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                approvalStatus: 'Aprovado',
+                isVerified: true,
+              }
+            : null
+        );
+      }
+    } finally {
+      setApprovingProfileId(null);
+    }
+  };
+
   const renderProfileCard = (profile: Profile) => {
     const category = getProfileCategory(profile);
     const isPj = category === 'pj';
     const isPfSolicitante = category === 'pf';
     const isDriver = category === 'entregador';
+    const courierDocsList = isDriver ? getOrderedCourierDocuments(profile) : [];
 
     return (
       <article
@@ -953,6 +1042,7 @@ export function AdminPanel({
               </span>
             )}
             <ApprovalStatusBadge status={profile.approvalStatus} />
+            {isDriver && profile.isVerified && <VerifiedSealBadge compact />}
             {isDriver && profile.approvalStatus === 'Aprovado' && (
               <span
                 className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
@@ -1102,6 +1192,50 @@ export function AdminPanel({
               </p>
             )}
           </div>
+
+          {isDriver && courierDocsList.length > 0 && (
+            <div className="rounded-lg border border-sky-200/80 bg-sky-50/60 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 font-bold text-sky-950">
+                  <Lock className="h-3.5 w-3.5 text-sky-700" aria-hidden="true" />
+                  <span>
+                    Documentos Enviados ({courierDocsList.length}) · Bucket Privado
+                  </span>
+                </span>
+                <span className="text-sky-800">
+                  Clique para abrir via link seguro temporário (5 min)
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {courierDocsList.map((doc) => {
+                  const key = `${profile.id}:${doc.docKey}`;
+                  const isBusy = loadingDocKey === key;
+                  return (
+                    <button
+                      key={doc.docKey}
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleOpenCourierDocument(profile, doc)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-sky-900 hover:bg-sky-100/70 disabled:opacity-60"
+                    >
+                      {isBusy ? (
+                        <Loader2
+                          className="h-3 w-3 animate-spin text-sky-700"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <FileText
+                          className="h-3 w-3 text-sky-700"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>{doc.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* View Details + Approval / Block + Edit & Delete Actions */}
@@ -1117,11 +1251,18 @@ export function AdminPanel({
           {profile.approvalStatus !== 'Aprovado' && (
             <button
               type="button"
-              onClick={() => onUpdateApproval(profile.id, 'Aprovado')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap"
+              disabled={approvingProfileId === profile.id}
+              onClick={() => void handleOneClickApproveCourier(profile.id)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
             >
               <Check className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Aprovar</span>
+              <span>
+                {approvingProfileId === profile.id
+                  ? 'Aprovando...'
+                  : isDriver
+                  ? 'Aprovar e Verificar'
+                  : 'Aprovar'}
+              </span>
             </button>
           )}
           {profile.approvalStatus !== 'Bloqueado' &&
@@ -2120,14 +2261,18 @@ export function AdminPanel({
               <span>
                 Há{' '}
                 <strong className="font-mono">{pendingCouriersCount}</strong>{' '}
-                entregador(es) aguardando aprovação na aba{' '}
+                entregador(es) aguardando validação/aprovação na aba{' '}
                 <strong>Entregadores</strong>.
               </span>
               <button
                 type="button"
                 onClick={() => {
                   setAdminTab('entregadores');
-                  setCourierStatusFilter('Aguardando Aprovação');
+                  setCourierStatusFilter(
+                    courierStatusCounts.inAnalysis > 0
+                      ? 'Em Análise de Documentos'
+                      : 'Aguardando Aprovação'
+                  );
                 }}
                 className="self-start sm:self-auto rounded-lg border border-amber-300 bg-white px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap"
               >
@@ -2317,6 +2462,10 @@ export function AdminPanel({
               [
                 { value: 'Todos', label: `Todos (${courierStatusCounts.all})` },
                 {
+                  value: 'Em Análise de Documentos',
+                  label: `Em Análise de Docs (${courierStatusCounts.inAnalysis})`,
+                },
+                {
                   value: 'Aguardando Aprovação',
                   label: `Pendentes (${courierStatusCounts.pending})`,
                 },
@@ -2348,6 +2497,20 @@ export function AdminPanel({
               </button>
             ))}
           </div>
+
+          {docPreviewError && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 flex items-center justify-between gap-2">
+              <span>{docPreviewError}</span>
+              <button
+                type="button"
+                onClick={() => setDocPreviewError(null)}
+                className="rounded p-0.5 hover:bg-red-100"
+                aria-label="Fechar erro"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
 
           {filteredCourierProfiles.length === 0 ? (
             <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center space-y-2">
@@ -2808,6 +2971,9 @@ export function AdminPanel({
                     className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 focus:border-emerald-600 focus:outline-none"
                   >
                     <option value="Aprovado">aprovado</option>
+                    <option value="Em Análise de Documentos">
+                      em_analise_documentos
+                    </option>
                     <option value="Aguardando Aprovação">pendente</option>
                     <option value="Bloqueado">bloqueado</option>
                   </select>
@@ -3186,6 +3352,8 @@ export function AdminPanel({
             <div className="p-5 space-y-4 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <ApprovalStatusBadge status={viewingProfile.approvalStatus} />
+                {getProfileCategory(viewingProfile) === 'entregador' &&
+                  viewingProfile.isVerified && <VerifiedSealBadge compact />}
                 <RatingBadge
                   avg={viewingProfile.ratingAvg}
                   count={viewingProfile.ratingCount}
@@ -3254,6 +3422,14 @@ export function AdminPanel({
                     {formatDateTimeBR(viewingProfile.createdAt)}
                   </p>
                 </div>
+                {viewingProfile.address && (
+                  <div className="sm:col-span-2">
+                    <p className="text-zinc-400">Endereço / Bairro</p>
+                    <p className="text-zinc-900 mt-0.5">
+                      {viewingProfile.address} · {viewingProfile.neighborhood}
+                    </p>
+                  </div>
+                )}
                 {viewingProfile.companyLegalName && (
                   <div className="sm:col-span-2">
                     <p className="text-zinc-400">Razão Social (PJ)</p>
@@ -3302,7 +3478,87 @@ export function AdminPanel({
                 )}
               </div>
 
+              {/* Documentos Privados do Entregador (via link temporário) */}
+              {getProfileCategory(viewingProfile) === 'entregador' && (
+                <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-bold text-sky-950 flex items-center gap-1.5">
+                      <Lock className="h-3.5 w-3.5 text-sky-700" aria-hidden="true" />
+                      <span>Documentação Privada (documentos-entregadores)</span>
+                    </p>
+                    {viewingProfile.verifiedAt && (
+                      <span className="text-[11px] font-medium text-emerald-700">
+                        Verificado em {formatDateTimeBR(viewingProfile.verifiedAt)}
+                      </span>
+                    )}
+                  </div>
+                  {getOrderedCourierDocuments(viewingProfile).length === 0 ? (
+                    <p className="text-zinc-500">
+                      Nenhum documento enviado até o momento.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {getOrderedCourierDocuments(viewingProfile).map((doc) => {
+                        const key = `${viewingProfile.id}:${doc.docKey}`;
+                        const isBusy = loadingDocKey === key;
+                        return (
+                          <button
+                            key={doc.docKey}
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              void handleOpenCourierDocument(viewingProfile, doc)
+                            }
+                            className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-white px-3 py-2 text-left hover:bg-sky-50 disabled:opacity-60"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-semibold text-zinc-900 truncate">
+                                {doc.label}
+                              </p>
+                              <p className="text-[11px] text-zinc-500 truncate">
+                                {doc.fileName}
+                              </p>
+                            </div>
+                            <span className="inline-flex items-center gap-1 font-semibold text-sky-700 shrink-0">
+                              {isBusy ? (
+                                <Loader2
+                                  className="h-3.5 w-3.5 animate-spin"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <ExternalLink
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <span>Abrir</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-100 pt-3">
+                {viewingProfile.approvalStatus !== 'Aprovado' && (
+                  <button
+                    type="button"
+                    disabled={approvingProfileId === viewingProfile.id}
+                    onClick={() =>
+                      void handleOneClickApproveCourier(viewingProfile.id)
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {getProfileCategory(viewingProfile) === 'entregador'
+                        ? 'Aprovar e Verificar Entregador'
+                        : 'Aprovar Cadastro'}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -3333,6 +3589,95 @@ export function AdminPanel({
                 <button
                   type="button"
                   onClick={() => setViewingProfile(null)}
+                  className="rounded-lg bg-zinc-900 px-4 py-2 font-semibold text-white hover:bg-zinc-800"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Visualização Segura Temporária de Documento do Entregador */}
+      {signedDocPreview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="admin-doc-preview-title"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/80 p-4 overflow-y-auto"
+          onClick={() => setSignedDocPreview(null)}
+        >
+          <div
+            className="my-auto w-full max-w-3xl rounded-2xl border border-zinc-200 bg-white shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-zinc-200 bg-zinc-50 px-5 py-3.5">
+              <div className="min-w-0">
+                <h2
+                  id="admin-doc-preview-title"
+                  className="font-display text-sm sm:text-base font-bold text-zinc-900 truncate"
+                >
+                  {signedDocPreview.doc.label} — {signedDocPreview.profileName}
+                </h2>
+                <p className="text-[11px] text-zinc-500 flex flex-wrap items-center gap-2 mt-0.5">
+                  <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                    <Lock className="h-3 w-3" aria-hidden="true" />
+                    {signedDocPreview.isTemporarySignedUrl
+                      ? `Link seguro temporário (expira em ${Math.round(
+                          signedDocPreview.expiresInSeconds / 60
+                        )} min)`
+                      : 'Visualização privada protegida'}
+                  </span>
+                  <span>·</span>
+                  <span className="font-mono truncate max-w-[260px]">
+                    {signedDocPreview.doc.fileName}
+                  </span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSignedDocPreview(null)}
+                aria-label="Fechar documento"
+                className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-900 shrink-0"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="bg-zinc-100 p-4 flex items-center justify-center max-h-[70vh] overflow-auto">
+              {signedDocPreview.doc.mimeType.includes('pdf') ? (
+                <iframe
+                  title={signedDocPreview.doc.label}
+                  src={signedDocPreview.url}
+                  className="h-[62vh] w-full rounded-lg border border-zinc-300 bg-white"
+                />
+              ) : (
+                <img
+                  src={signedDocPreview.url}
+                  alt={signedDocPreview.doc.label}
+                  className="max-h-[62vh] w-auto max-w-full rounded-lg border border-zinc-200 bg-white object-contain shadow-sm"
+                />
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 bg-white px-5 py-3 text-xs">
+              <span className="text-zinc-500">
+                Bucket privado: <code className="font-mono">{signedDocPreview.doc.bucket}</code>
+              </span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={signedDocPreview.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 font-semibold text-zinc-800 hover:bg-zinc-50"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Abrir em nova aba</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setSignedDocPreview(null)}
                   className="rounded-lg bg-zinc-900 px-4 py-2 font-semibold text-white hover:bg-zinc-800"
                 >
                   Fechar

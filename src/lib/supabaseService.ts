@@ -2,6 +2,7 @@ import { resolvePortoAlegreCoordinates } from '../constants/portoAlegre';
 import {
   ApprovalStatus,
   CargoSize,
+  CourierDocumentsBundle,
   CourierQuickNotice,
   CourierQuickNoticeType,
   DeliveryStop,
@@ -66,7 +67,11 @@ import {
 } from '../utils/vehicleCompatibility';
 import { supabase } from './supabase';
 
-export type DbApprovalStatus = 'pendente' | 'aprovado' | 'bloqueado';
+export type DbApprovalStatus =
+  | 'pendente'
+  | 'em_analise_documentos'
+  | 'aprovado'
+  | 'bloqueado';
 export type DbDeliveryStatus = 'aguardando' | 'em_rota' | 'entregue';
 export type DbStopStatus = 'pendente' | 'entregue';
 
@@ -299,16 +304,36 @@ function normalizeProductFromDbRow(row: DbProductRow): StoreProduct {
 }
 
 export function mapDbStatusToApproval(status?: string | null): ApprovalStatus {
-  const normalized = (status || '').toLowerCase();
+  const normalized = (status || '').toLowerCase().trim();
   if (normalized === 'aprovado' || normalized === 'aprovada') return 'Aprovado';
+  if (
+    normalized === 'em_analise_documentos' ||
+    normalized === 'em analise de documentos' ||
+    normalized === 'em_analise'
+  ) {
+    return 'Em Análise de Documentos';
+  }
   if (normalized === 'bloqueado' || normalized === 'bloqueada') return 'Bloqueado';
   return 'Aguardando Aprovação';
 }
 
 export function mapApprovalToDbStatus(status: ApprovalStatus): DbApprovalStatus {
   if (status === 'Aprovado') return 'aprovado';
+  if (status === 'Em Análise de Documentos') return 'em_analise_documentos';
   if (status === 'Bloqueado') return 'bloqueado';
   return 'pendente';
+}
+
+function isStatusCheckConstraintError(
+  err: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    err.code === '23514' ||
+    msg.includes('check constraint') ||
+    (msg.includes('status') && msg.includes('violates'))
+  );
 }
 
 export function mapDbStatusToOrderStatus(status?: string | null): OrderStatus {
@@ -375,6 +400,13 @@ interface CourierIdentityFallbackMeta {
   m?: string;
   c?: string;
   p?: string;
+  ds?: DbApprovalStatus;
+  ver?: boolean;
+  verAt?: string;
+  docs?: CourierDocumentsBundle;
+  addr?: string;
+  cep?: string;
+  nb?: string;
 }
 
 function encodeCourierIdentityMeta(
@@ -385,6 +417,13 @@ function encodeCourierIdentityMeta(
   if (meta.m) compact.m = meta.m;
   if (meta.c) compact.c = meta.c;
   if (meta.p) compact.p = meta.p;
+  if (meta.ds) compact.ds = meta.ds;
+  if (meta.ver !== undefined) compact.ver = meta.ver;
+  if (meta.verAt) compact.verAt = meta.verAt;
+  if (meta.docs) compact.docs = meta.docs;
+  if (meta.addr) compact.addr = meta.addr;
+  if (meta.cep) compact.cep = meta.cep;
+  if (meta.nb) compact.nb = meta.nb;
   if (Object.keys(compact).length === 0) return null;
   return `${COURIER_ID_META_PREFIX}${JSON.stringify(compact)}`;
 }
@@ -509,6 +548,23 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
       'Pré-Cadastro VIP'
     : undefined;
 
+  const directApproval = mapDbStatusToApproval(row.status);
+  const effectiveApproval: ApprovalStatus =
+    directApproval === 'Aguardando Aprovação' &&
+    fallbackMeta?.ds === 'em_analise_documentos'
+      ? 'Em Análise de Documentos'
+      : directApproval;
+  const effectiveStatusRaw =
+    effectiveApproval === 'Em Análise de Documentos'
+      ? 'em_analise_documentos'
+      : row.status || undefined;
+
+  const isDriverRole = row.role === 'entregador' || row.role === 'motorista';
+  const resolvedVerified =
+    isDriverRole &&
+    effectiveApproval === 'Aprovado' &&
+    Boolean(fallbackMeta?.ver || fallbackMeta?.docs);
+
   return {
     id: row.id,
     role: row.role || 'entregador',
@@ -524,8 +580,9 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
     email: row.email || undefined,
     acceptsMarketing: Boolean(row.accepts_marketing),
     pixKey: row.pix_key || undefined,
-    neighborhood: storefront?.storeNeighborhood || 'Porto Alegre',
-    address: storefront?.storeAddress || undefined,
+    neighborhood:
+      storefront?.storeNeighborhood || fallbackMeta?.nb || 'Porto Alegre',
+    address: storefront?.storeAddress || fallbackMeta?.addr || undefined,
     businessSegment: row.business_segment?.trim() || undefined,
     twoFactorEnabled: Boolean(row.two_factor_enabled),
     avatarUrl: resolvedAvatar,
@@ -546,7 +603,11 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
         ? Number(row.rating_count)
         : 0,
     isOnline: Boolean(row.is_online),
-    approvalStatus: mapDbStatusToApproval(row.status),
+    approvalStatus: effectiveApproval,
+    accountStatusRaw: effectiveStatusRaw,
+    isVerified: resolvedVerified,
+    verifiedAt: fallbackMeta?.verAt || fallbackMeta?.docs?.verifiedAt,
+    courierDocuments: fallbackMeta?.docs,
     storefront,
     isVipLead: isVipLeadRow,
     vipCategory: vipLeadMeta?.cat,
@@ -1827,14 +1888,70 @@ export async function updateProfileStatusInSupabase(
   profileId: string,
   approvalStatus: ApprovalStatus
 ): Promise<Profile> {
-  const { data, error } = await runProfileQuery((cols) =>
-    supabase
-      .from('profiles')
-      .update({ status: mapApprovalToDbStatus(approvalStatus) })
-      .eq('id', profileId)
-      .select(cols)
-      .single()
-  );
+  const { data: existingRow } = await supabase
+    .from('profiles')
+    .select('role, company_legal_name')
+    .eq('id', profileId)
+    .maybeSingle();
+
+  const existingRole = (existingRow as { role?: string } | null)?.role;
+  const existingLegalRaw = (
+    existingRow as { company_legal_name?: string | null } | null
+  )?.company_legal_name;
+  const existingCourierMeta = decodeCourierIdentityMeta(existingLegalRaw);
+  const isCourierProfile =
+    existingRole === 'entregador' ||
+    existingRole === 'motorista' ||
+    Boolean(existingCourierMeta);
+
+  const dbStatus = mapApprovalToDbStatus(approvalStatus);
+  const nowIso = new Date().toISOString();
+
+  let updatedCourierMetaEncoded: string | null | undefined = undefined;
+  if (isCourierProfile) {
+    const nextDocs = existingCourierMeta?.docs
+      ? {
+          ...existingCourierMeta.docs,
+          verifiedAt:
+            approvalStatus === 'Aprovado'
+              ? existingCourierMeta.docs.verifiedAt || nowIso
+              : existingCourierMeta.docs.verifiedAt,
+        }
+      : undefined;
+    updatedCourierMetaEncoded = encodeCourierIdentityMeta({
+      ...(existingCourierMeta || {}),
+      ds: dbStatus,
+      ver: approvalStatus === 'Aprovado',
+      verAt:
+        approvalStatus === 'Aprovado'
+          ? existingCourierMeta?.verAt || nowIso
+          : undefined,
+      docs: nextDocs,
+    });
+  }
+
+  const runStatusUpdate = async (statusToWrite: DbApprovalStatus) =>
+    runProfileQuery((cols) => {
+      const payload: Record<string, unknown> = { status: statusToWrite };
+      if (updatedCourierMetaEncoded !== undefined) {
+        payload.company_legal_name = updatedCourierMetaEncoded;
+      }
+      return supabase
+        .from('profiles')
+        .update(payload)
+        .eq('id', profileId)
+        .select(cols)
+        .single();
+    });
+
+  let { data, error } = await runStatusUpdate(dbStatus);
+  if (
+    error &&
+    dbStatus === 'em_analise_documentos' &&
+    isStatusCheckConstraintError(error)
+  ) {
+    ({ data, error } = await runStatusUpdate('pendente'));
+  }
 
   if (error) {
     throw new Error(error.message);
@@ -1910,18 +2027,9 @@ export async function adminUpdateProfileInSupabase(
     : null;
   const cleanAvatarUrl = input.avatarUrl?.trim() || null;
 
-  const fallbackMetaEncoded =
-    isDriverOrCourier && input.personType !== 'PJ'
-      ? encodeCourierIdentityMeta({
-          a: cleanAvatarUrl || undefined,
-          m: cleanVehicleModel || undefined,
-          c: cleanVehicleColor || undefined,
-          p: cleanVehiclePlate || undefined,
-        })
-      : null;
-
   let preservedStorefront: MerchantStorefrontConfig | undefined;
-  if (input.role === 'lojista' || input.role === 'admin') {
+  let existingCourierMeta: CourierIdentityFallbackMeta | null = null;
+  {
     const { data: existingRow } = await supabase
       .from('profiles')
       .select('company_legal_name')
@@ -1930,14 +2038,36 @@ export async function adminUpdateProfileInSupabase(
     const existingLegalRaw = (
       existingRow as { company_legal_name?: string | null } | null
     )?.company_legal_name;
-    preservedStorefront =
-      decodeStorefrontMetaFromCompanyName(existingLegalRaw).storefront;
+    existingCourierMeta = decodeCourierIdentityMeta(existingLegalRaw);
+    if (input.role === 'lojista' || input.role === 'admin') {
+      preservedStorefront =
+        decodeStorefrontMetaFromCompanyName(existingLegalRaw).storefront;
+    }
   }
+
+  const fallbackMetaEncoded =
+    isDriverOrCourier && input.personType !== 'PJ'
+      ? encodeCourierIdentityMeta({
+          ...(existingCourierMeta || {}),
+          a: cleanAvatarUrl || undefined,
+          m: cleanVehicleModel || undefined,
+          c: cleanVehicleColor || undefined,
+          p: cleanVehiclePlate || undefined,
+          ds: mapApprovalToDbStatus(input.approvalStatus),
+          ver: input.approvalStatus === 'Aprovado',
+          verAt:
+            input.approvalStatus === 'Aprovado'
+              ? existingCourierMeta?.verAt || new Date().toISOString()
+              : undefined,
+        })
+      : null;
 
   const baseCompanyLegalName =
     input.personType === 'PJ'
       ? input.companyLegalName?.trim() || cleanName
       : undefined;
+
+  const dbApprovalStatus = mapApprovalToDbStatus(input.approvalStatus);
 
   const basePayload: Record<string, unknown> = {
     name: cleanName,
@@ -1946,11 +2076,14 @@ export async function adminUpdateProfileInSupabase(
     role: input.role,
     person_type: input.personType,
     document_number: docDigits || null,
-    company_legal_name: encodeStorefrontMetaInCompanyName(
-      baseCompanyLegalName,
-      preservedStorefront
-    ),
-    status: mapApprovalToDbStatus(input.approvalStatus),
+    company_legal_name:
+      isDriverOrCourier && input.personType !== 'PJ'
+        ? fallbackMetaEncoded
+        : encodeStorefrontMetaInCompanyName(
+            baseCompanyLegalName,
+            preservedStorefront
+          ),
+    status: dbApprovalStatus,
     pix_key: input.pixKey?.trim() || null,
     vehicle_type: isDriverOrCourier ? input.vehicleType ?? null : null,
     propulsion: isDriverOrCourier ? input.propulsion ?? null : null,
@@ -1967,44 +2100,55 @@ export async function adminUpdateProfileInSupabase(
     basePayload.access_pin = cleanPin;
   }
 
-  const { data, error } = await runProfileQuery(
-    (
-      cols,
-      includeMarketing,
-      includeIdentity,
-      includeBusinessSegment,
-      includeAvatar
-    ) => {
-      const updatePayload: Record<string, unknown> = {
-        ...basePayload,
-      };
-      if (includeMarketing && input.acceptsMarketing !== undefined) {
-        updatePayload.accepts_marketing = Boolean(input.acceptsMarketing);
+  const runAdminUpdate = (statusToWrite: DbApprovalStatus) =>
+    runProfileQuery(
+      (
+        cols,
+        includeMarketing,
+        includeIdentity,
+        includeBusinessSegment,
+        includeAvatar
+      ) => {
+        const updatePayload: Record<string, unknown> = {
+          ...basePayload,
+          status: statusToWrite,
+        };
+        if (includeMarketing && input.acceptsMarketing !== undefined) {
+          updatePayload.accepts_marketing = Boolean(input.acceptsMarketing);
+        }
+        if (includeBusinessSegment) {
+          updatePayload.business_segment =
+            input.role === 'lojista'
+              ? input.businessSegment?.trim() || null
+              : null;
+        }
+        if (includeAvatar && input.avatarUrl !== undefined) {
+          updatePayload.avatar_url = cleanAvatarUrl;
+        }
+        if (includeIdentity) {
+          updatePayload.vehicle_model = cleanVehicleModel;
+          updatePayload.vehicle_color = cleanVehicleColor;
+          updatePayload.vehicle_plate = cleanVehiclePlate;
+        } else if (isDriverOrCourier && input.personType !== 'PJ') {
+          updatePayload.company_legal_name = fallbackMetaEncoded;
+        }
+        return supabase
+          .from('profiles')
+          .update(updatePayload)
+          .eq('id', input.profileId)
+          .select(cols)
+          .single();
       }
-      if (includeBusinessSegment) {
-        updatePayload.business_segment =
-          input.role === 'lojista'
-            ? input.businessSegment?.trim() || null
-            : null;
-      }
-      if (includeAvatar && input.avatarUrl !== undefined) {
-        updatePayload.avatar_url = cleanAvatarUrl;
-      }
-      if (includeIdentity) {
-        updatePayload.vehicle_model = cleanVehicleModel;
-        updatePayload.vehicle_color = cleanVehicleColor;
-        updatePayload.vehicle_plate = cleanVehiclePlate;
-      } else if (isDriverOrCourier && input.personType !== 'PJ') {
-        updatePayload.company_legal_name = fallbackMetaEncoded;
-      }
-      return supabase
-        .from('profiles')
-        .update(updatePayload)
-        .eq('id', input.profileId)
-        .select(cols)
-        .single();
-    }
-  );
+    );
+
+  let { data, error } = await runAdminUpdate(dbApprovalStatus);
+  if (
+    error &&
+    dbApprovalStatus === 'em_analise_documentos' &&
+    isStatusCheckConstraintError(error)
+  ) {
+    ({ data, error } = await runAdminUpdate('pendente'));
+  }
 
   if (error) {
     const errLower = (error.message || '').toLowerCase();
@@ -2043,7 +2187,18 @@ export async function updateCourierIdentityInSupabase(params: {
   const cleanPlate = normalizePlateForDisplay(params.plate) || null;
   const cleanAvatar = params.avatarUrl?.trim() || null;
 
+  const { data: existingRow } = await supabase
+    .from('profiles')
+    .select('company_legal_name')
+    .eq('id', params.profileId)
+    .maybeSingle();
+  const existingCourierMeta = decodeCourierIdentityMeta(
+    (existingRow as { company_legal_name?: string | null } | null)
+      ?.company_legal_name
+  );
+
   const fallbackMetaEncoded = encodeCourierIdentityMeta({
+    ...(existingCourierMeta || {}),
     a: cleanAvatar || undefined,
     m: cleanModel || undefined,
     c: cleanColor || undefined,
@@ -2060,6 +2215,9 @@ export async function updateCourierIdentityInSupabase(params: {
           : params.bikeMaxRadiusKm
         : null,
   };
+  if (fallbackMetaEncoded) {
+    basePayload.company_legal_name = fallbackMetaEncoded;
+  }
 
   const { data, error } = await runProfileQuery(
     (
@@ -4075,6 +4233,7 @@ export interface CompleteVipInviteInput {
   vehicleColor?: string;
   plate?: string;
   pixKey?: string;
+  courierDocuments?: CourierDocumentsBundle;
   acceptsMarketing?: boolean;
 }
 
@@ -4542,12 +4701,25 @@ export async function completeVipInviteRegistrationInSupabase(
     const vType = input.vehicleType || 'Moto';
     if (!input.vehicleModel?.trim() || !input.vehicleColor?.trim()) {
       throw new Error(
-        'Informe a marca/modelo e a cor do veículo para ativar sua conta de condutor.'
+        'Informe a marca/modelo e a cor do veículo para concluir o seu cadastro.'
       );
     }
     if (vType !== 'Bike' && !isValidBrazilianPlate(input.plate || '')) {
       throw new Error(
         'Informe uma placa válida em letras maiúsculas (ex.: ABC1D23 ou ABC-1234).'
+      );
+    }
+    const docs = input.courierDocuments;
+    if (
+      !docs?.cnhOuRg ||
+      !docs?.comprovanteResidencia ||
+      !docs?.selfieDocumento ||
+      (vType !== 'Bike' && !docs?.crlv)
+    ) {
+      throw new Error(
+        vType === 'Bike'
+          ? 'Envie os documentos obrigatórios: RG/CNH, Comprovante de Residência e Selfie com documento.'
+          : 'Envie os 4 documentos obrigatórios: CNH, CRLV do veículo, Comprovante de Residência e Selfie com documento.'
       );
     }
   }
@@ -4579,17 +4751,34 @@ export async function completeVipInviteRegistrationInSupabase(
 
   const cleanVehicleModel = isCourier ? input.vehicleModel?.trim() || null : null;
   const cleanVehicleColor = isCourier ? input.vehicleColor?.trim() || null : null;
-  const cleanVehiclePlate = isCourier
-    ? normalizePlateForDisplay(input.plate) || null
-    : null;
+  const cleanVehiclePlate =
+    isCourier && input.vehicleType !== 'Bike'
+      ? normalizePlateForDisplay(input.plate) || null
+      : null;
 
-  const fallbackCourierMeta = isCourier
+  const courierMetaEncoded = isCourier
     ? encodeCourierIdentityMeta({
         m: cleanVehicleModel || undefined,
         c: cleanVehicleColor || undefined,
         p: cleanVehiclePlate || undefined,
+        ds: 'em_analise_documentos',
+        ver: false,
+        docs: input.courierDocuments
+          ? {
+              ...input.courierDocuments,
+              submittedAt:
+                input.courierDocuments.submittedAt || new Date().toISOString(),
+            }
+          : undefined,
+        addr: fullAddressLine,
+        cep: input.cep.trim() || undefined,
+        nb: cleanNeighborhood,
       })
     : null;
+
+  const targetStatus: DbApprovalStatus = isCourier
+    ? 'em_analise_documentos'
+    : 'aprovado';
 
   const baseUpdate: Record<string, unknown> = {
     name: resolvedPersonType === 'PJ' ? resolvedStoreName : invite.name,
@@ -4598,51 +4787,64 @@ export async function completeVipInviteRegistrationInSupabase(
     role: resolvedRole,
     person_type: resolvedPersonType,
     document_number: docDigits || null,
-    company_legal_name: encodeStorefrontMetaInCompanyName(
-      resolvedCompanyLegal,
-      storefrontPayload
-    ),
+    company_legal_name: isCourier
+      ? courierMetaEncoded
+      : encodeStorefrontMetaInCompanyName(resolvedCompanyLegal, storefrontPayload),
     vehicle_type: isCourier ? input.vehicleType || 'Moto' : null,
     propulsion: isCourier ? input.propulsion || 'Combustão' : null,
     pix_key: isCourier ? input.pixKey?.trim() || null : null,
-    status: 'aprovado',
+    status: targetStatus,
     access_pin: cleanPin,
   };
 
-  const { data, error } = await runProfileQuery<DbProfileRow>(
-    (
-      cols,
-      includeMarketing,
-      includeIdentity,
-      includeBusinessSegment
-    ) => {
-      const payload: Record<string, unknown> = { ...baseUpdate };
-      if (includeMarketing) {
-        payload.accepts_marketing =
-          input.acceptsMarketing !== undefined ? input.acceptsMarketing : true;
-      }
-      if (includeBusinessSegment) {
-        payload.business_segment =
-          !isCourier && input.businessSegment?.trim()
-            ? input.businessSegment.trim()
-            : null;
-      }
-      if (includeIdentity) {
-        payload.vehicle_model = cleanVehicleModel;
-        payload.vehicle_color = cleanVehicleColor;
-        payload.vehicle_plate = cleanVehiclePlate;
-      } else if (isCourier && fallbackCourierMeta) {
-        payload.company_legal_name = fallbackCourierMeta;
-      }
+  const runCompleteVipUpdate = (statusToWrite: DbApprovalStatus) =>
+    runProfileQuery<DbProfileRow>(
+      (
+        cols,
+        includeMarketing,
+        includeIdentity,
+        includeBusinessSegment
+      ) => {
+        const payload: Record<string, unknown> = {
+          ...baseUpdate,
+          status: statusToWrite,
+        };
+        if (includeMarketing) {
+          payload.accepts_marketing =
+            input.acceptsMarketing !== undefined ? input.acceptsMarketing : true;
+        }
+        if (includeBusinessSegment) {
+          payload.business_segment =
+            !isCourier && input.businessSegment?.trim()
+              ? input.businessSegment.trim()
+              : null;
+        }
+        if (includeIdentity) {
+          payload.vehicle_model = cleanVehicleModel;
+          payload.vehicle_color = cleanVehicleColor;
+          payload.vehicle_plate = cleanVehiclePlate;
+        } else if (isCourier && courierMetaEncoded) {
+          payload.company_legal_name = courierMetaEncoded;
+        }
 
-      return supabase
-        .from('profiles')
-        .update(payload)
-        .eq('id', invite.id)
-        .select(cols)
-        .single();
-    }
-  );
+        return supabase
+          .from('profiles')
+          .update(payload)
+          .eq('id', invite.id)
+          .select(cols)
+          .single();
+      }
+    );
+
+  let { data, error } = await runCompleteVipUpdate(targetStatus);
+  if (
+    error &&
+    isCourier &&
+    targetStatus === 'em_analise_documentos' &&
+    isStatusCheckConstraintError(error)
+  ) {
+    ({ data, error } = await runCompleteVipUpdate('pendente'));
+  }
 
   if (error || !data) {
     const errLower = (error?.message || '').toLowerCase();
@@ -4652,7 +4854,7 @@ export async function completeVipInviteRegistrationInSupabase(
       );
     }
     throw new Error(
-      error?.message || 'Não foi possível ativar sua conta no Supabase.'
+      error?.message || 'Não foi possível concluir seu cadastro no Supabase.'
     );
   }
 
