@@ -1,5 +1,3 @@
-import { useState } from 'react';
-
 interface RotaJustaLogoProps {
   variant?: 'navbar' | 'hero' | 'compact';
   theme?: 'light' | 'dark';
@@ -19,86 +17,80 @@ export function RotaJustaLogo({
   hideSubtitleOnMobile = false,
   className = '',
 }: RotaJustaLogoProps) {
-  const [imgFailed, setImgFailed] = useState(false);
-
   const resolvedVariant: 'navbar' | 'hero' | 'compact' =
     variant ?? (size === 'lg' ? 'hero' : size === 'sm' ? 'navbar' : 'compact');
 
-  const imgSizeClass =
+  const sizeClass =
     resolvedVariant === 'hero'
-      ? 'h-16 sm:h-20 w-auto mx-auto object-contain shrink-0 select-none'
+      ? 'h-20 sm:h-24 w-auto mx-auto object-contain shrink-0 select-none'
       : resolvedVariant === 'navbar'
-      ? 'h-9 sm:h-10 w-auto max-w-[150px] sm:max-w-[180px] object-contain shrink-0 select-none'
-      : 'h-11 sm:h-12 w-auto max-w-[200px] sm:max-w-[240px] object-contain shrink-0 select-none';
+      ? 'h-10 sm:h-12 w-auto object-contain shrink-0 select-none'
+      : 'h-12 sm:h-14 w-auto object-contain shrink-0 select-none';
 
-  if (!imgFailed) {
-    return (
-      <img
-        src="/logo-rota-justa.png"
-        alt="Rota Justa — Entregas Urbanas e Vitrine Local"
-        onError={() => setImgFailed(true)}
-        className={`${imgSizeClass} ${
-          theme === 'dark' ? 'rounded-lg bg-white/95 px-2 py-1' : ''
-        } ${className}`.trim()}
-      />
-    );
-  }
-
-  const rotaTextColor = theme === 'dark' ? '#FFFFFF' : '#333333';
+  const rotaFill = theme === 'dark' ? '#FFFFFF' : '#2E3133';
+  const subtitleFill = theme === 'dark' ? '#CBD5E1' : '#52525B';
 
   return (
-    <span
-      className={`inline-flex items-center gap-2 shrink-0 select-none ${className}`}
+    <svg
+      viewBox={showSubtitle ? '0 0 420 100' : '0 0 420 92'}
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      role="img"
+      aria-label={`Rota Justa — ${subtitleText}`}
+      preserveAspectRatio="xMidYMid meet"
+      className={`${sizeClass} ${className}`.trim()}
     >
-      <svg
-        viewBox="0 0 64 64"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        role="img"
-        aria-hidden="true"
-        className="h-9 w-9 object-contain shrink-0"
-      >
-        <rect x="2" y="2" width="60" height="60" rx="16" fill="#00A86B" />
+      {/* Official Green Rounded-Square Emblem (Cropped Tightly with Zero Margin) */}
+      <g>
+        <rect x="0" y="2" width="96" height="96" rx="22" fill="#00A86B" />
+        {/* Road curve sweeping up-right to arrowhead */}
         <path
-          d="M15 47C20 35 28 28 40 23L45 17L48 28L41 26C31 31 25 38 21 47H15Z"
+          d="M19 69C26 51 39 39 59 31.5L66 22L73 41L62 38C46 44.5 35.5 55.5 29.5 69H19Z"
           fill="#FFFFFF"
         />
+        {/* Bottom-left horizontal road base */}
+        <rect x="17" y="66" width="23" height="6.8" rx="3.4" fill="#FFFFFF" />
+        {/* Bottom-right white circle with green checkmark */}
+        <circle cx="67.5" cy="67.5" r="17.5" fill="#FFFFFF" />
         <path
-          d="M16 47H28"
-          stroke="#FFFFFF"
-          strokeWidth="3.5"
-          strokeLinecap="round"
-        />
-        <path
-          d="M27 39.5L31 35.5"
+          d="M60 67.8L65.2 73L75.5 62.2"
           stroke="#00A86B"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-        />
-        <circle cx="44" cy="43" r="10.5" fill="#FFFFFF" />
-        <path
-          d="M39.5 43.2L42.7 46.4L48.8 40"
-          stroke="#00A86B"
-          strokeWidth="3.2"
+          strokeWidth="5.2"
           strokeLinecap="round"
           strokeLinejoin="round"
         />
-      </svg>
-      <span className="flex flex-col leading-none min-w-0">
-        <span className="font-display text-base sm:text-lg font-extrabold tracking-tight leading-none whitespace-nowrap">
-          <span style={{ color: rotaTextColor }}>ROTA</span>{' '}
-          <span style={{ color: '#00A86B' }}>JUSTA</span>
-        </span>
-        {showSubtitle && (
-          <span
-            className={`text-[10px] font-semibold tracking-tight leading-tight mt-0.5 whitespace-nowrap ${
-              hideSubtitleOnMobile ? 'hidden sm:block' : 'block'
-            } ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-600'}`}
-          >
-            {subtitleText}
-          </span>
-        )}
-      </span>
-    </span>
+      </g>
+
+      {/* Wordmark: ROTA (white/graphite) + JUSTA (#00A86B) */}
+      <text
+        x="116"
+        y={showSubtitle ? '54' : '60'}
+        fontFamily="'Outfit', 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif"
+        fontSize="47"
+        fontWeight="800"
+        letterSpacing="-1.2"
+      >
+        <tspan fill={rotaFill}>ROTA</tspan>
+        <tspan fill="#00A86B" dx="9">
+          JUSTA
+        </tspan>
+      </text>
+
+      {/* Crisp Proportional Subtitle */}
+      {showSubtitle && (
+        <text
+          x="118"
+          y="85"
+          fontFamily="'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif"
+          fontSize="18.2"
+          fontWeight="600"
+          letterSpacing="0.1"
+          fill={subtitleFill}
+          className={hideSubtitleOnMobile ? 'hidden sm:block' : undefined}
+        >
+          {subtitleText}
+        </text>
+      )}
+    </svg>
   );
 }

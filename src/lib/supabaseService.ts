@@ -425,10 +425,28 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
     : '';
   const formattedDoc = formatCpfOrCnpj(docDigits, resolvedPersonType);
 
-  const fallbackMeta = decodeCourierIdentityMeta(row.company_legal_name);
-  const { cleanLegalName, storefront } = fallbackMeta
-    ? { cleanLegalName: undefined, storefront: undefined }
-    : decodeStorefrontMetaFromCompanyName(row.company_legal_name);
+  const isVipLeadRow = Boolean(
+    row.company_legal_name &&
+      row.company_legal_name.startsWith('__RJ_VIP_LEAD__:')
+  );
+  let vipLeadMeta: { cat?: string; wa?: string } | null = null;
+  if (isVipLeadRow && row.company_legal_name) {
+    try {
+      vipLeadMeta = JSON.parse(
+        row.company_legal_name.slice('__RJ_VIP_LEAD__:'.length)
+      ) as { cat?: string; wa?: string };
+    } catch {
+      vipLeadMeta = null;
+    }
+  }
+
+  const fallbackMeta = isVipLeadRow
+    ? null
+    : decodeCourierIdentityMeta(row.company_legal_name);
+  const { cleanLegalName, storefront } =
+    fallbackMeta || isVipLeadRow
+      ? { cleanLegalName: undefined, storefront: undefined }
+      : decodeStorefrontMetaFromCompanyName(row.company_legal_name);
 
   const resolvedAvatar = row.avatar_url || fallbackMeta?.a || undefined;
   const resolvedModel = row.vehicle_model || fallbackMeta?.m || undefined;
@@ -441,13 +459,13 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
     role: row.role || 'entregador',
     personType: resolvedPersonType,
     name: row.name,
-    companyLegalName: cleanLegalName,
+    companyLegalName: isVipLeadRow ? 'Lista Prioritária VIP' : cleanLegalName,
     businessName:
       storefront?.storeName ||
       (resolvedPersonType === 'PJ' ? cleanLegalName || row.name : undefined),
     document: formattedDoc,
     documentNumber: docDigits || undefined,
-    phone: row.phone || '',
+    phone: vipLeadMeta?.wa || row.phone || '',
     email: row.email || undefined,
     acceptsMarketing: Boolean(row.accepts_marketing),
     pixKey: row.pix_key || undefined,
@@ -3936,3 +3954,162 @@ export async function fetchPublicActiveStorefrontsInSupabase(): Promise<
   const { listings } = await fetchPublicLandingCatalogInSupabase();
   return listings;
 }
+
+export type VipProfileChoice =
+  | 'lojista'
+  | 'frete_empresa'
+  | 'entregador'
+  | 'cliente';
+
+const VIP_PROFILE_LABELS: Record<VipProfileChoice, string> = {
+  lojista: 'Lojista',
+  frete_empresa: 'Empresa de Mudança / Frete',
+  entregador: 'Entregador',
+  cliente: 'Cliente',
+};
+
+export interface VipLeadSubmissionResult {
+  id: string;
+  name: string;
+  whatsapp: string;
+  profileCategory: VipProfileChoice;
+  profileLabel: string;
+  alreadyRegistered: boolean;
+}
+
+/**
+ * Salva o pré-cadastro VIP da capa de pré-lançamento no Supabase (`profiles` com prefixo `vip:`)
+ * garantindo persistência imediata sem bloquear cadastros completos futuros com o mesmo WhatsApp.
+ */
+export async function registerVipLeadInSupabase(input: {
+  profileCategory: VipProfileChoice;
+  name: string;
+  whatsapp: string;
+}): Promise<VipLeadSubmissionResult> {
+  const cleanName = input.name.trim();
+  if (cleanName.length < 2) {
+    throw new Error('Informe seu nome completo para entrar na lista prioritária.');
+  }
+  if (!isValidBrPhone(input.whatsapp)) {
+    throw new Error(
+      'Informe um WhatsApp válido com DDD (10 ou 11 dígitos, ex.: (51) 99999-0000).'
+    );
+  }
+
+  const digits = onlyDigits(input.whatsapp);
+  const formattedWhatsapp = normalizeBrPhoneForStorage(input.whatsapp);
+  const vipPhoneKey = `vip:${digits}`;
+  const profileLabel = VIP_PROFILE_LABELS[input.profileCategory];
+
+  const mappedRole: UserRole =
+    input.profileCategory === 'entregador' ? 'entregador' : 'lojista';
+  const mappedPersonType: PersonType =
+    input.profileCategory === 'lojista' ||
+    input.profileCategory === 'frete_empresa'
+      ? 'PJ'
+      : 'PF';
+
+  const encodedLeadMeta = `__RJ_VIP_LEAD__:${JSON.stringify({
+    cat: input.profileCategory,
+    wa: formattedWhatsapp,
+    ts: new Date().toISOString(),
+  })}`;
+
+  const basePayload: Record<string, unknown> = {
+    name: cleanName,
+    phone: vipPhoneKey,
+    role: mappedRole,
+    person_type: mappedPersonType,
+    company_legal_name: encodedLeadMeta,
+    status: 'pendente',
+    access_pin: '0000',
+  };
+
+  const tryInsert = async () => {
+    const withExtra = {
+      ...basePayload,
+      business_segment: `Pré-cadastro VIP · ${profileLabel}`,
+      accepts_marketing: true,
+    };
+
+    const res = await supabase
+      .from('profiles')
+      .insert(withExtra)
+      .select('id')
+      .single();
+
+    if (
+      res.error &&
+      (isMissingBusinessSegmentError(res.error) ||
+        isMissingAcceptsMarketingError(res.error))
+    ) {
+      return supabase.from('profiles').insert(basePayload).select('id').single();
+    }
+    return res;
+  };
+
+  const { data: existing } = await supabase
+    .from('profiles')
+    .select('id')
+    .eq('phone', vipPhoneKey)
+    .maybeSingle();
+
+  if (existing?.id) {
+    await supabase
+      .from('profiles')
+      .update({
+        name: cleanName,
+        role: mappedRole,
+        person_type: mappedPersonType,
+        company_legal_name: encodedLeadMeta,
+      })
+      .eq('id', existing.id);
+
+    return {
+      id: String(existing.id),
+      name: cleanName,
+      whatsapp: formattedWhatsapp,
+      profileCategory: input.profileCategory,
+      profileLabel,
+      alreadyRegistered: true,
+    };
+  }
+
+  const { data, error } = await tryInsert();
+  if (error) {
+    const errLower = (error.message || '').toLowerCase();
+    if (error.code === '23505' || errLower.includes('duplicate')) {
+      return {
+        id: vipPhoneKey,
+        name: cleanName,
+        whatsapp: formattedWhatsapp,
+        profileCategory: input.profileCategory,
+        profileLabel,
+        alreadyRegistered: true,
+      };
+    }
+    throw new Error(error.message);
+  }
+
+  return {
+    id: String((data as { id?: string } | null)?.id || vipPhoneKey),
+    name: cleanName,
+    whatsapp: formattedWhatsapp,
+    profileCategory: input.profileCategory,
+    profileLabel,
+    alreadyRegistered: false,
+  };
+}
+
+export async function fetchVipWaitlistCountInSupabase(): Promise<number> {
+  const { count, error } = await supabase
+    .from('profiles')
+    .select('id', { count: 'exact', head: true })
+    .like('phone', 'vip:%');
+
+  if (error) {
+    return 0;
+  }
+  return count ?? 0;
+}
+

@@ -21,3 +21,67 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes routeDashFlow {
+  0% {
+    stroke-dashoffset: 640;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes nodePulseRing {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.75;
+  }
+  70% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.15);
+    opacity: 0;
+  }
+}
+
+@keyframes vipSuccessPop {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-route-flow {
+  stroke-dasharray: 18 14;
+  animation: routeDashFlow 18s linear infinite;
+}
+
+.animate-route-flow-slow {
+  stroke-dasharray: 12 18;
+  animation: routeDashFlow 26s linear infinite reverse;
+}
+
+.animate-node-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: nodePulseRing 2.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-vip-pop {
+  animation: vipSuccessPop 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-route-flow,
+  .animate-route-flow-slow,
+  .animate-node-ring,
+  .animate-vip-pop {
+    animation: none !important;
+  }
+}
