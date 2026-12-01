@@ -679,6 +679,9 @@ export function AuthScreen({
     return (
       <div className="min-h-screen bg-zinc-50 flex flex-col justify-center px-4 py-10">
         <div className="mx-auto w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-7 space-y-5 shadow-xs">
+          <div className="flex justify-center">
+            <RotaJustaLogo variant="navbar" />
+          </div>
           <div className="text-center space-y-2">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700">
               <KeyRound className="h-6 w-6" aria-hidden="true" />
@@ -858,6 +861,9 @@ export function AuthScreen({
     return (
       <div className="min-h-screen bg-zinc-50 flex flex-col justify-center px-4 py-10">
         <div className="mx-auto w-full max-w-md rounded-2xl border border-red-200 bg-white p-7 space-y-5 shadow-xs text-center">
+          <div className="flex justify-center">
+            <RotaJustaLogo variant="navbar" />
+          </div>
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-red-50 border border-red-200 text-red-600">
             <ShieldAlert className="h-6 w-6" aria-hidden="true" />
           </div>
@@ -1832,9 +1838,12 @@ export function AuthScreen({
         )}
       </div>
 
-      <footer className="text-center text-xs text-zinc-500 pt-6 space-y-1.5">
+      <footer className="text-center text-xs text-zinc-500 pt-6 space-y-2.5">
+        <div className="flex justify-center">
+          <RotaJustaLogo variant="navbar" />
+        </div>
         <p>
-          RotaJusta · Mobilidade limpa e taxa fixa justa em Porto Alegre (RS)
+          Soluções Logísticas Inteligentes · Porto Alegre (RS)
         </p>
         <div className="flex items-center justify-center gap-3">
           <button

@@ -35,10 +35,10 @@ import {
 import { calculatePricing, formatBRL } from '../utils/pricing';
 import { isSafeImageUrl } from '../utils/storefront';
 import { RegProfileChoice } from './AuthScreen';
+import { BrandLogo } from './BrandLogo';
 import type { EcommerceCatalogSelection } from './EcommerceCatalogPage';
 import { LegalDocTab, LegalModal } from './LegalModal';
 import { PWAInstallButton } from './PWAInstallButton';
-import { RotaJustaLogo } from './RotaJustaLogo';
 
 interface LandingPageProps {
   onlineCouriersCount: number;
@@ -499,7 +499,7 @@ export function LandingPage({
             href="#inicio-rotajusta"
             className="inline-flex items-center shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#00A86B]"
           >
-            <RotaJustaLogo variant="navbar" theme="dark" />
+            <BrandLogo variant="navbar" theme="dark" />
           </a>
 
           <nav
@@ -542,7 +542,7 @@ export function LandingPage({
                 className="h-3.5 w-3.5 text-[#00A86B] shrink-0"
                 aria-hidden="true"
               />
-              <span>Entrar / Demo ao Vivo</span>
+              <span>Entrar / Acesso ao Sistema</span>
             </button>
           </div>
         </div>
@@ -558,14 +558,22 @@ export function LandingPage({
 
           <div className="relative z-10 mx-auto max-w-7xl px-4 py-12 sm:px-6 sm:py-16 lg:py-20">
             <div className="grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-12">
-              {/* Hero Left Column: Launch Pulse + Headline + Direct CTA */}
+              {/* Hero Left Column: Brand Logo + Launch Pulse + Headline + Direct CTA */}
               <div className="lg:col-span-6 space-y-6">
-                <div className="inline-flex items-center gap-2.5 rounded-full border border-[#00A86B]/40 bg-[#00A86B]/12 px-3.5 py-1.5 text-xs font-semibold text-emerald-300">
-                  <span className="relative flex h-2.5 w-2.5" aria-hidden="true">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00A86B] opacity-75" />
-                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#00A86B]" />
-                  </span>
-                  <span>Lançamento em breve • Porto Alegre</span>
+                <div className="flex flex-col items-start gap-4">
+                  <BrandLogo
+                    variant="hero"
+                    theme="dark"
+                    layout="horizontal"
+                    align="start"
+                  />
+                  <div className="inline-flex items-center gap-2.5 rounded-full border border-[#00A86B]/40 bg-[#00A86B]/12 px-3.5 py-1.5 text-xs font-semibold text-emerald-300">
+                    <span className="relative flex h-2.5 w-2.5" aria-hidden="true">
+                      <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00A86B] opacity-75" />
+                      <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[#00A86B]" />
+                    </span>
+                    <span>Lançamento em breve • Porto Alegre</span>
+                  </div>
                 </div>
 
                 <h1
@@ -1047,7 +1055,7 @@ export function LandingPage({
                   className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2.5 text-xs sm:text-sm font-bold text-zinc-950 transition-colors hover:bg-zinc-200 whitespace-nowrap"
                 >
                   <LogIn className="h-4 w-4 text-[#00A86B]" aria-hidden="true" />
-                  <span>Entrar / Demo ao Vivo</span>
+                  <span>Entrar / Acesso ao Sistema</span>
                 </button>
               </div>
             </div>
@@ -1347,11 +1355,10 @@ export function LandingPage({
       <footer className="border-t border-white/10 bg-[#0A0F0D]">
         <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-7 text-xs text-zinc-400 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <div className="flex flex-wrap items-center gap-3">
-            <RotaJustaLogo variant="navbar" theme="dark" />
+            <BrandLogo variant="navbar" theme="dark" />
             <span aria-hidden="true">·</span>
             <span>
-              Tecnologia em Entregas Urbanas e Pequenas Mudanças · Porto Alegre
-              (RS)
+              Soluções Logísticas Inteligentes · Porto Alegre (RS)
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
@@ -1381,7 +1388,7 @@ export function LandingPage({
               onClick={onOpenLogin}
               className="font-semibold text-[#00A86B] hover:text-emerald-300 transition-colors"
             >
-              Entrar / Demo ao Vivo
+              Entrar / Acesso ao Sistema
             </button>
           </div>
         </div>

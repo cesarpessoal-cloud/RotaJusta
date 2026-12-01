@@ -29,6 +29,7 @@ import { MyAccountModal } from './components/MyAccountModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PublicStorefrontPage } from './components/PublicStorefrontPage';
 import { PublicTrackingPage } from './components/PublicTrackingPage';
+import { RotaJustaLogo } from './components/RotaJustaLogo';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
   acceptDeliveryInSupabase,
@@ -2603,11 +2604,12 @@ export default function App() {
           isCourierViewport ? 'hidden md:block' : ''
         }`}
       >
-        <div className="mx-auto flex max-w-[1440px] flex-col gap-2 px-4 py-5 text-xs text-zinc-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <p>
-            <strong className="font-semibold text-zinc-800">Rota Justa</strong> ·
-            Entregas Urbanas e Vitrine Local em Porto Alegre (RS)
-          </p>
+        <div className="mx-auto flex max-w-[1440px] flex-col gap-3 px-4 py-5 text-xs text-zinc-500 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <div className="flex flex-wrap items-center gap-3">
+            <RotaJustaLogo variant="navbar" />
+            <span aria-hidden="true">·</span>
+            <span>Soluções Logísticas Inteligentes em Porto Alegre (RS)</span>
+          </div>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <button
               type="button"
