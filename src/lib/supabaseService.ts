@@ -22,8 +22,16 @@ import {
   StoreProduct,
   UserRole,
   VehicleType,
+  VipLeadStatus,
 } from '../types';
-import { formatCpfOrCnpj, isValidCnpj, onlyDigits } from '../utils/documentValidation';
+import { formatFullAddressLine } from '../utils/addressLookup';
+import {
+  formatCpfOrCnpj,
+  formatSmartCpfOrCnpjMask,
+  isValidCnpj,
+  onlyDigits,
+  validateCpfOrCnpj,
+} from '../utils/documentValidation';
 import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
 import {
   isValidBrPhone,
@@ -46,7 +54,10 @@ import {
   normalizeProductImages,
   normalizeStorefrontVehicle,
 } from '../utils/storefront';
-import { normalizePlateForDisplay } from '../utils/courierIdentity';
+import {
+  isValidBrazilianPlate,
+  normalizePlateForDisplay,
+} from '../utils/courierIdentity';
 import { verifyTotpCode } from '../utils/totp';
 import {
   createEmptyOnlineCountsByVehicle,
@@ -429,16 +440,46 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
     row.company_legal_name &&
       row.company_legal_name.startsWith('__RJ_VIP_LEAD__:')
   );
-  let vipLeadMeta: { cat?: string; wa?: string } | null = null;
+  let vipLeadMeta: {
+    cat?: string;
+    pl?: string;
+    wa?: string;
+    doc?: string;
+    tk?: string;
+    vs?: VipLeadStatus;
+    relAt?: string;
+    ts?: string;
+  } | null = null;
   if (isVipLeadRow && row.company_legal_name) {
     try {
       vipLeadMeta = JSON.parse(
         row.company_legal_name.slice('__RJ_VIP_LEAD__:'.length)
-      ) as { cat?: string; wa?: string };
+      ) as {
+        cat?: string;
+        pl?: string;
+        wa?: string;
+        doc?: string;
+        tk?: string;
+        vs?: VipLeadStatus;
+        relAt?: string;
+        ts?: string;
+      };
     } catch {
       vipLeadMeta = null;
     }
   }
+
+  const effectiveDocDigits =
+    docDigits || (vipLeadMeta?.doc ? onlyDigits(vipLeadMeta.doc) : '');
+  const effectivePersonType: PersonType | undefined =
+    resolvedPersonType ||
+    (effectiveDocDigits.length === 14
+      ? 'PJ'
+      : effectiveDocDigits.length === 11
+      ? 'PF'
+      : undefined);
+  const formattedEffectiveDoc =
+    formatSmartCpfOrCnpjMask(effectiveDocDigits) || formattedDoc;
 
   const fallbackMeta = isVipLeadRow
     ? null
@@ -454,17 +495,31 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
   const resolvedPlate =
     normalizePlateForDisplay(row.vehicle_plate || fallbackMeta?.p) || undefined;
 
+  const resolvedVipStatus: VipLeadStatus | undefined = isVipLeadRow
+    ? vipLeadMeta?.vs ||
+      ((row.status || '').toLowerCase() === 'liberado'
+        ? 'liberado'
+        : 'pendente')
+    : undefined;
+  const resolvedVipLabel = isVipLeadRow
+    ? vipLeadMeta?.pl ||
+      (vipLeadMeta?.cat
+        ? VIP_PROFILE_LABELS[vipLeadMeta.cat as VipProfileChoice]
+        : undefined) ||
+      'Pré-Cadastro VIP'
+    : undefined;
+
   return {
     id: row.id,
     role: row.role || 'entregador',
-    personType: resolvedPersonType,
+    personType: effectivePersonType,
     name: row.name,
     companyLegalName: isVipLeadRow ? 'Lista Prioritária VIP' : cleanLegalName,
     businessName:
       storefront?.storeName ||
-      (resolvedPersonType === 'PJ' ? cleanLegalName || row.name : undefined),
-    document: formattedDoc,
-    documentNumber: docDigits || undefined,
+      (effectivePersonType === 'PJ' ? cleanLegalName || row.name : undefined),
+    document: formattedEffectiveDoc,
+    documentNumber: effectiveDocDigits || undefined,
     phone: vipLeadMeta?.wa || row.phone || '',
     email: row.email || undefined,
     acceptsMarketing: Boolean(row.accepts_marketing),
@@ -493,6 +548,12 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
     isOnline: Boolean(row.is_online),
     approvalStatus: mapDbStatusToApproval(row.status),
     storefront,
+    isVipLead: isVipLeadRow,
+    vipCategory: vipLeadMeta?.cat,
+    vipProfileLabel: resolvedVipLabel,
+    vipStatus: resolvedVipStatus,
+    vipToken: vipLeadMeta?.tk,
+    vipReleasedAt: vipLeadMeta?.relAt,
     createdAt: row.created_at || new Date().toISOString(),
   };
 }
@@ -1429,7 +1490,7 @@ export async function fetchApprovedCouriers(): Promise<Profile[]> {
     throw new Error(error.message);
   }
 
-  return (data || []).map(normalizeProfileFromRow);
+  return (data || []).map(normalizeProfileFromRow).filter((p) => !p.isVipLead);
 }
 
 export async function fetchAllDeliveries(
@@ -3957,34 +4018,131 @@ export async function fetchPublicActiveStorefrontsInSupabase(): Promise<
 
 export type VipProfileChoice =
   | 'lojista'
-  | 'frete_empresa'
   | 'entregador'
-  | 'cliente';
+  | 'cliente'
+  | 'frete_empresa';
 
-const VIP_PROFILE_LABELS: Record<VipProfileChoice, string> = {
-  lojista: 'Lojista',
+export const VIP_PROFILE_LABELS: Record<VipProfileChoice, string> = {
+  lojista: 'Lojista / Empresa',
+  entregador: 'Motorista / Entregador',
+  cliente: 'Cliente / Mudança',
   frete_empresa: 'Empresa de Mudança / Frete',
-  entregador: 'Entregador',
-  cliente: 'Cliente',
 };
 
 export interface VipLeadSubmissionResult {
   id: string;
   name: string;
   whatsapp: string;
+  document: string;
+  documentDigits: string;
   profileCategory: VipProfileChoice;
   profileLabel: string;
+  token: string;
+  vipStatus: VipLeadStatus;
   alreadyRegistered: boolean;
+}
+
+export interface VipInviteDetails {
+  id: string;
+  name: string;
+  whatsapp: string;
+  document: string;
+  documentDigits: string;
+  personType: PersonType;
+  profileCategory: VipProfileChoice;
+  profileLabel: string;
+  vipStatus: VipLeadStatus;
+  token: string;
+}
+
+export interface CompleteVipInviteInput {
+  token: string;
+  accessPin: string;
+  email?: string;
+  cep: string;
+  street: string;
+  number: string;
+  complement?: string;
+  neighborhood: string;
+  lat?: number;
+  lng?: number;
+  storeName?: string;
+  companyLegalName?: string;
+  businessSegment?: string;
+  vehicleType?: VehicleType;
+  propulsion?: PropulsionType;
+  vehicleModel?: string;
+  vehicleColor?: string;
+  plate?: string;
+  pixKey?: string;
+  acceptsMarketing?: boolean;
+}
+
+function generateVipActivationToken(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const length = 16;
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(length);
+    window.crypto.getRandomValues(bytes);
+    let token = 'RJ';
+    for (let i = 0; i < length; i += 1) {
+      token += alphabet[bytes[i] % alphabet.length];
+    }
+    return token;
+  }
+  const fallback = `${Date.now().toString(36)}${Math.random()
+    .toString(36)
+    .slice(2, 10)}`
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  return `RJ${fallback.slice(0, 16)}`;
+}
+
+function sanitizeInviteToken(rawToken: string): string {
+  const clean = (rawToken || '').trim();
+  if (!/^[a-zA-Z0-9_-]{6,64}$/.test(clean)) {
+    return '';
+  }
+  return clean;
+}
+
+interface ParsedVipMeta {
+  cat?: string;
+  pl?: string;
+  wa?: string;
+  doc?: string;
+  tk?: string;
+  vs?: VipLeadStatus;
+  relAt?: string;
+  ts?: string;
+}
+
+function parseVipLeadMeta(rawCompanyLegal?: string | null): ParsedVipMeta | null {
+  if (!rawCompanyLegal || !rawCompanyLegal.startsWith('__RJ_VIP_LEAD__:')) {
+    return null;
+  }
+  try {
+    return JSON.parse(
+      rawCompanyLegal.slice('__RJ_VIP_LEAD__:'.length)
+    ) as ParsedVipMeta;
+  } catch {
+    return null;
+  }
+}
+
+function encodeVipLeadMeta(meta: ParsedVipMeta): string {
+  return `__RJ_VIP_LEAD__:${JSON.stringify(meta)}`;
 }
 
 /**
  * Salva o pré-cadastro VIP da capa de pré-lançamento no Supabase (`profiles` com prefixo `vip:`)
- * garantindo persistência imediata sem bloquear cadastros completos futuros com o mesmo WhatsApp.
+ * com CPF/CNPJ validado, status inicial `pendente` e token único de ativação.
  */
 export async function registerVipLeadInSupabase(input: {
   profileCategory: VipProfileChoice;
   name: string;
   whatsapp: string;
+  document: string;
 }): Promise<VipLeadSubmissionResult> {
   const cleanName = input.name.trim();
   if (cleanName.length < 2) {
@@ -3995,32 +4153,127 @@ export async function registerVipLeadInSupabase(input: {
       'Informe um WhatsApp válido com DDD (10 ou 11 dígitos, ex.: (51) 99999-0000).'
     );
   }
+  const docValidation = validateCpfOrCnpj(input.document);
+  if (!docValidation.valid) {
+    throw new Error(
+      docValidation.error ||
+        'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.'
+    );
+  }
 
   const digits = onlyDigits(input.whatsapp);
   const formattedWhatsapp = normalizeBrPhoneForStorage(input.whatsapp);
   const vipPhoneKey = `vip:${digits}`;
-  const profileLabel = VIP_PROFILE_LABELS[input.profileCategory];
+  const profileLabel =
+    VIP_PROFILE_LABELS[input.profileCategory] || 'Lojista / Empresa';
 
   const mappedRole: UserRole =
     input.profileCategory === 'entregador' ? 'entregador' : 'lojista';
   const mappedPersonType: PersonType =
-    input.profileCategory === 'lojista' ||
-    input.profileCategory === 'frete_empresa'
-      ? 'PJ'
-      : 'PF';
+    docValidation.kind === 'CNPJ' ? 'PJ' : 'PF';
 
-  const encodedLeadMeta = `__RJ_VIP_LEAD__:${JSON.stringify({
+  const { data: existingByPhone } = await supabase
+    .from('profiles')
+    .select('id, phone, company_legal_name, status')
+    .eq('phone', vipPhoneKey)
+    .maybeSingle();
+
+  const { data: existingByDocRows } = await supabase
+    .from('profiles')
+    .select('id, phone, company_legal_name, status')
+    .eq('document_number', docValidation.digits)
+    .limit(5);
+
+  const existingActiveAccountWithDoc = (existingByDocRows || []).find(
+    (r) =>
+      !(r as { phone?: string | null }).phone?.startsWith('vip:') &&
+      !parseVipLeadMeta((r as { company_legal_name?: string | null }).company_legal_name)
+  );
+
+  if (existingActiveAccountWithDoc) {
+    throw new Error(
+      'Este CPF/CNPJ já possui uma conta ativa no Rota Justa. Faça login para acessar.'
+    );
+  }
+
+  const existingVipRow =
+    existingByPhone ||
+    (existingByDocRows || []).find((r) =>
+      Boolean(
+        parseVipLeadMeta(
+          (r as { company_legal_name?: string | null }).company_legal_name
+        ) || (r as { phone?: string | null }).phone?.startsWith('vip:')
+      )
+    );
+
+  if (existingVipRow?.id) {
+    const prevMeta = parseVipLeadMeta(
+      (existingVipRow as { company_legal_name?: string | null })
+        .company_legal_name
+    );
+    const preservedToken = prevMeta?.tk || generateVipActivationToken();
+    const preservedStatus: VipLeadStatus = prevMeta?.vs || 'pendente';
+
+    const updatedMeta: ParsedVipMeta = {
+      cat: input.profileCategory,
+      pl: profileLabel,
+      wa: formattedWhatsapp,
+      doc: docValidation.digits,
+      tk: preservedToken,
+      vs: preservedStatus,
+      relAt: prevMeta?.relAt,
+      ts: prevMeta?.ts || new Date().toISOString(),
+    };
+
+    const updatePayload: Record<string, unknown> = {
+      name: cleanName,
+      role: mappedRole,
+      person_type: mappedPersonType,
+      document_number: docValidation.digits,
+      company_legal_name: encodeVipLeadMeta(updatedMeta),
+    };
+
+    const { error: updateErr } = await supabase
+      .from('profiles')
+      .update(updatePayload)
+      .eq('id', existingVipRow.id);
+
+    if (updateErr) {
+      throw new Error(updateErr.message);
+    }
+
+    return {
+      id: String(existingVipRow.id),
+      name: cleanName,
+      whatsapp: formattedWhatsapp,
+      document: docValidation.formatted,
+      documentDigits: docValidation.digits,
+      profileCategory: input.profileCategory,
+      profileLabel,
+      token: preservedToken,
+      vipStatus: preservedStatus,
+      alreadyRegistered: true,
+    };
+  }
+
+  const freshToken = generateVipActivationToken();
+  const freshMeta: ParsedVipMeta = {
     cat: input.profileCategory,
+    pl: profileLabel,
     wa: formattedWhatsapp,
+    doc: docValidation.digits,
+    tk: freshToken,
+    vs: 'pendente',
     ts: new Date().toISOString(),
-  })}`;
+  };
 
   const basePayload: Record<string, unknown> = {
     name: cleanName,
     phone: vipPhoneKey,
     role: mappedRole,
     person_type: mappedPersonType,
-    company_legal_name: encodedLeadMeta,
+    document_number: docValidation.digits,
+    company_legal_name: encodeVipLeadMeta(freshMeta),
     status: 'pendente',
     access_pin: '0000',
   };
@@ -4048,45 +4301,13 @@ export async function registerVipLeadInSupabase(input: {
     return res;
   };
 
-  const { data: existing } = await supabase
-    .from('profiles')
-    .select('id')
-    .eq('phone', vipPhoneKey)
-    .maybeSingle();
-
-  if (existing?.id) {
-    await supabase
-      .from('profiles')
-      .update({
-        name: cleanName,
-        role: mappedRole,
-        person_type: mappedPersonType,
-        company_legal_name: encodedLeadMeta,
-      })
-      .eq('id', existing.id);
-
-    return {
-      id: String(existing.id),
-      name: cleanName,
-      whatsapp: formattedWhatsapp,
-      profileCategory: input.profileCategory,
-      profileLabel,
-      alreadyRegistered: true,
-    };
-  }
-
   const { data, error } = await tryInsert();
   if (error) {
     const errLower = (error.message || '').toLowerCase();
     if (error.code === '23505' || errLower.includes('duplicate')) {
-      return {
-        id: vipPhoneKey,
-        name: cleanName,
-        whatsapp: formattedWhatsapp,
-        profileCategory: input.profileCategory,
-        profileLabel,
-        alreadyRegistered: true,
-      };
+      throw new Error(
+        'Já existe um pré-cadastro VIP com este WhatsApp ou CPF/CNPJ.'
+      );
     }
     throw new Error(error.message);
   }
@@ -4095,10 +4316,347 @@ export async function registerVipLeadInSupabase(input: {
     id: String((data as { id?: string } | null)?.id || vipPhoneKey),
     name: cleanName,
     whatsapp: formattedWhatsapp,
+    document: docValidation.formatted,
+    documentDigits: docValidation.digits,
     profileCategory: input.profileCategory,
     profileLabel,
+    token: freshToken,
+    vipStatus: 'pendente',
     alreadyRegistered: false,
   };
+}
+
+/**
+ * Libera o acesso VIP no painel administrativo: altera o status do lead para "liberado"
+ * e garante que haja um token único pronto para envio pelo WhatsApp.
+ */
+export async function releaseVipAccessInSupabase(
+  profileId: string
+): Promise<Profile> {
+  const { data: existingRow, error: fetchErr } =
+    await runProfileQuery<DbProfileRow>((cols) =>
+      supabase
+        .from('profiles')
+        .select(cols)
+        .eq('id', profileId)
+        .single()
+    );
+
+  if (fetchErr || !existingRow) {
+    throw new Error(
+      fetchErr?.message || 'Lead VIP não encontrado no Supabase.'
+    );
+  }
+
+  const prevMeta = parseVipLeadMeta(existingRow.company_legal_name);
+  const existingDocDigits = onlyDigits(
+    existingRow.document_number || prevMeta?.doc || ''
+  );
+  const fallbackCat: VipProfileChoice =
+    (prevMeta?.cat as VipProfileChoice | undefined) ||
+    (existingRow.role === 'entregador'
+      ? 'entregador'
+      : existingDocDigits.length === 14
+      ? 'lojista'
+      : 'cliente');
+  const resolvedLabel =
+    prevMeta?.pl ||
+    VIP_PROFILE_LABELS[fallbackCat] ||
+    'Lojista / Empresa';
+
+  const updatedMeta: ParsedVipMeta = {
+    cat: fallbackCat,
+    pl: resolvedLabel,
+    wa: prevMeta?.wa || existingRow.phone || '',
+    doc: existingDocDigits || prevMeta?.doc || undefined,
+    tk: prevMeta?.tk || generateVipActivationToken(),
+    vs: 'liberado',
+    relAt: new Date().toISOString(),
+    ts: prevMeta?.ts || existingRow.created_at || new Date().toISOString(),
+  };
+
+  const { data: updatedRow, error: updateErr } =
+    await runProfileQuery<DbProfileRow>((cols) =>
+      supabase
+        .from('profiles')
+        .update({
+          company_legal_name: encodeVipLeadMeta(updatedMeta),
+        })
+        .eq('id', profileId)
+        .select(cols)
+        .single()
+    );
+
+  if (updateErr || !updatedRow) {
+    throw new Error(
+      updateErr?.message || 'Erro ao liberar acesso VIP no Supabase.'
+    );
+  }
+
+  return normalizeProfileFromRow(updatedRow);
+}
+
+/**
+ * Busca os dados do pré-cadastro VIP a partir do parâmetro ?convite=[TOKEN].
+ */
+export async function fetchVipInviteByTokenInSupabase(
+  rawToken: string
+): Promise<VipInviteDetails | null> {
+  const cleanToken = sanitizeInviteToken(rawToken);
+  if (!cleanToken) return null;
+
+  let rows: DbProfileRow[] = [];
+  const primary = await runProfileQuery<DbProfileRow[]>((cols) =>
+    supabase
+      .from('profiles')
+      .select(cols)
+      .like('company_legal_name', `__RJ_VIP_LEAD__:%${cleanToken}%`)
+      .limit(5)
+  );
+
+  if (!primary.error && primary.data) {
+    rows = primary.data;
+  } else {
+    const fallback = await supabase
+      .from('profiles')
+      .select(PUBLIC_DIRECTORY_COLUMNS)
+      .like('company_legal_name', `__RJ_VIP_LEAD__:%${cleanToken}%`)
+      .limit(5);
+    if (fallback.error) {
+      throw new Error(fallback.error.message);
+    }
+    rows = (fallback.data || []) as unknown as DbProfileRow[];
+  }
+
+  for (const row of rows) {
+    const meta = parseVipLeadMeta(row.company_legal_name);
+    if (!meta?.tk || meta.tk.toLowerCase() !== cleanToken.toLowerCase()) {
+      continue;
+    }
+
+    const docDigits = onlyDigits(row.document_number || meta.doc || '');
+    const personType: PersonType =
+      row.person_type === 'PJ' || docDigits.length === 14 ? 'PJ' : 'PF';
+    const rawWa = meta.wa || (row.phone || '').replace(/^vip:/, '');
+    const formattedWa = isValidBrPhone(rawWa)
+      ? normalizeBrPhoneForStorage(rawWa)
+      : rawWa;
+    const category =
+      (meta.cat as VipProfileChoice | undefined) ||
+      (row.role === 'entregador'
+        ? 'entregador'
+        : personType === 'PJ'
+        ? 'lojista'
+        : 'cliente');
+    const profileLabel =
+      meta.pl || VIP_PROFILE_LABELS[category] || 'Lojista / Empresa';
+    const vipStatus: VipLeadStatus = meta.vs || 'pendente';
+
+    return {
+      id: row.id,
+      name: row.name,
+      whatsapp: formattedWa,
+      document: formatSmartCpfOrCnpjMask(docDigits),
+      documentDigits: docDigits,
+      personType,
+      profileCategory: category,
+      profileLabel,
+      vipStatus,
+      token: meta.tk,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Conclui e ativa a conta VIP a partir do link de convite (?convite=[TOKEN]).
+ */
+export async function completeVipInviteRegistrationInSupabase(
+  input: CompleteVipInviteInput
+): Promise<Profile> {
+  const cleanToken = sanitizeInviteToken(input.token);
+  if (!cleanToken) {
+    throw new Error('Link de convite inválido ou corrompido.');
+  }
+
+  const invite = await fetchVipInviteByTokenInSupabase(cleanToken);
+  if (!invite) {
+    throw new Error(
+      'Convite VIP não encontrado ou já utilizado. Solicite suporte ou faça login.'
+    );
+  }
+  if (invite.vipStatus === 'pendente') {
+    throw new Error(
+      'Seu acesso VIP ainda está pendente de liberação pela administração do Rota Justa.'
+    );
+  }
+  if (invite.vipStatus === 'ativado') {
+    throw new Error(
+      'Este convite VIP já foi utilizado para ativar sua conta. Faça login normalmente.'
+    );
+  }
+
+  const cleanPin = input.accessPin.trim();
+  if (!/^\d{4}$/.test(cleanPin)) {
+    throw new Error('Crie uma senha/PIN numérica com exatamente 4 dígitos.');
+  }
+
+  const cleanStreet = input.street.trim();
+  const cleanNumber = input.number.trim();
+  const cleanNeighborhood = input.neighborhood.trim();
+  if (!cleanStreet || !cleanNumber || !cleanNeighborhood) {
+    throw new Error(
+      'Preencha CEP/Rua, Número e Bairro para concluir o seu cadastro.'
+    );
+  }
+
+  const cleanEmail = normalizeEmail(input.email || '');
+  if (cleanEmail) {
+    await assertEmailIsAvailable(cleanEmail, invite.id);
+  }
+
+  const normalizedPhone = normalizeBrPhoneForStorage(invite.whatsapp);
+  const phoneVariants = formatBrPhoneVariants(normalizedPhone);
+  if (phoneVariants.length > 0) {
+    const { data: conflictPhoneRows } = await supabase
+      .from('profiles')
+      .select('id')
+      .in('phone', phoneVariants)
+      .neq('id', invite.id)
+      .limit(1);
+    if (conflictPhoneRows && conflictPhoneRows.length > 0) {
+      throw new Error(
+        'Já existe outra conta ativa cadastrada com este telefone. Faça login para acessar.'
+      );
+    }
+  }
+
+  const isCourier = invite.profileCategory === 'entregador';
+  const docDigits = invite.documentDigits;
+  const resolvedPersonType: PersonType =
+    docDigits.length === 14 ? 'PJ' : 'PF';
+  const resolvedRole: UserRole = isCourier ? 'entregador' : 'lojista';
+
+  if (isCourier) {
+    const vType = input.vehicleType || 'Moto';
+    if (!input.vehicleModel?.trim() || !input.vehicleColor?.trim()) {
+      throw new Error(
+        'Informe a marca/modelo e a cor do veículo para ativar sua conta de condutor.'
+      );
+    }
+    if (vType !== 'Bike' && !isValidBrazilianPlate(input.plate || '')) {
+      throw new Error(
+        'Informe uma placa válida em letras maiúsculas (ex.: ABC1D23 ou ABC-1234).'
+      );
+    }
+  }
+
+  const fullAddressLine = formatFullAddressLine({
+    street: cleanStreet,
+    number: cleanNumber,
+    complement: input.complement,
+  });
+
+  const resolvedStoreName =
+    resolvedPersonType === 'PJ'
+      ? (input.storeName || invite.name).trim()
+      : invite.name;
+  const resolvedCompanyLegal =
+    resolvedPersonType === 'PJ'
+      ? (input.companyLegalName || input.storeName || invite.name).trim()
+      : undefined;
+
+  const storefrontPayload: MerchantStorefrontConfig = {
+    storeName: resolvedPersonType === 'PJ' ? resolvedStoreName : undefined,
+    storeCep: input.cep.trim() || undefined,
+    storeAddress: fullAddressLine,
+    storeNeighborhood: cleanNeighborhood,
+    storeLat: input.lat,
+    storeLng: input.lng,
+    products: [],
+  };
+
+  const cleanVehicleModel = isCourier ? input.vehicleModel?.trim() || null : null;
+  const cleanVehicleColor = isCourier ? input.vehicleColor?.trim() || null : null;
+  const cleanVehiclePlate = isCourier
+    ? normalizePlateForDisplay(input.plate) || null
+    : null;
+
+  const fallbackCourierMeta = isCourier
+    ? encodeCourierIdentityMeta({
+        m: cleanVehicleModel || undefined,
+        c: cleanVehicleColor || undefined,
+        p: cleanVehiclePlate || undefined,
+      })
+    : null;
+
+  const baseUpdate: Record<string, unknown> = {
+    name: resolvedPersonType === 'PJ' ? resolvedStoreName : invite.name,
+    phone: normalizedPhone,
+    email: cleanEmail || null,
+    role: resolvedRole,
+    person_type: resolvedPersonType,
+    document_number: docDigits || null,
+    company_legal_name: encodeStorefrontMetaInCompanyName(
+      resolvedCompanyLegal,
+      storefrontPayload
+    ),
+    vehicle_type: isCourier ? input.vehicleType || 'Moto' : null,
+    propulsion: isCourier ? input.propulsion || 'Combustão' : null,
+    pix_key: isCourier ? input.pixKey?.trim() || null : null,
+    status: 'aprovado',
+    access_pin: cleanPin,
+  };
+
+  const { data, error } = await runProfileQuery<DbProfileRow>(
+    (
+      cols,
+      includeMarketing,
+      includeIdentity,
+      includeBusinessSegment
+    ) => {
+      const payload: Record<string, unknown> = { ...baseUpdate };
+      if (includeMarketing) {
+        payload.accepts_marketing =
+          input.acceptsMarketing !== undefined ? input.acceptsMarketing : true;
+      }
+      if (includeBusinessSegment) {
+        payload.business_segment =
+          !isCourier && input.businessSegment?.trim()
+            ? input.businessSegment.trim()
+            : null;
+      }
+      if (includeIdentity) {
+        payload.vehicle_model = cleanVehicleModel;
+        payload.vehicle_color = cleanVehicleColor;
+        payload.vehicle_plate = cleanVehiclePlate;
+      } else if (isCourier && fallbackCourierMeta) {
+        payload.company_legal_name = fallbackCourierMeta;
+      }
+
+      return supabase
+        .from('profiles')
+        .update(payload)
+        .eq('id', invite.id)
+        .select(cols)
+        .single();
+    }
+  );
+
+  if (error || !data) {
+    const errLower = (error?.message || '').toLowerCase();
+    if (error?.code === '23505' || errLower.includes('duplicate')) {
+      throw new Error(
+        'Telefone, e-mail ou CPF/CNPJ já está vinculado a outra conta ativa.'
+      );
+    }
+    throw new Error(
+      error?.message || 'Não foi possível ativar sua conta no Supabase.'
+    );
+  }
+
+  return normalizeProfileFromRow(data);
 }
 
 export async function fetchVipWaitlistCountInSupabase(): Promise<number> {

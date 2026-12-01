@@ -136,6 +136,8 @@ export interface StorefrontOrderSummary {
   customerPhone?: string;
 }
 
+export type VipLeadStatus = 'pendente' | 'liberado' | 'ativado';
+
 export interface Profile {
   id: string;
   role: UserRole;
@@ -168,6 +170,12 @@ export interface Profile {
   isOnline?: boolean;
   approvalStatus: ApprovalStatus;
   storefront?: MerchantStorefrontConfig;
+  isVipLead?: boolean;
+  vipCategory?: string;
+  vipProfileLabel?: string;
+  vipStatus?: VipLeadStatus;
+  vipToken?: string;
+  vipReleasedAt?: string;
   createdAt: string;
 }
 

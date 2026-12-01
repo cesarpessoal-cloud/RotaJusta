@@ -11,14 +11,17 @@ import {
   Database,
   Download,
   Eye,
+  KeyRound,
   Mail,
   MailCheck,
+  MessageCircle,
   PackageCheck,
   Pencil,
   QrCode,
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Star,
   Store,
   Trash2,
@@ -56,6 +59,7 @@ import {
   formatCnpjMask,
   formatCpfMask,
   formatCpfOrCnpj,
+  formatSmartCpfOrCnpjMask,
   isValidCnpj,
   isValidCpf,
   onlyDigits,
@@ -76,6 +80,7 @@ import {
 } from '../utils/pickupCode';
 import { formatBRL, formatDateTimeBR, hasCleanMobilityDiscount } from '../utils/pricing';
 import {
+  buildWhatsAppUrl,
   formatShortTimeBR,
   getOrderShortSummary,
   isOrderFinished,
@@ -112,6 +117,7 @@ interface AdminPanelProps {
   isDatabaseEmpty: boolean;
   isSeeding: boolean;
   onUpdateApproval: (profileId: string, status: ApprovalStatus) => Promise<void>;
+  onReleaseVipAccess: (profileId: string) => Promise<void>;
   onEditProfile: (input: AdminProfileUpdateInput) => Promise<void>;
   onDeleteProfile: (profileId: string) => Promise<void>;
   onRefreshData: () => Promise<void>;
@@ -122,6 +128,7 @@ interface AdminPanelProps {
 }
 
 type AdminSectionTab =
+  | 'vip'
   | 'cadastros'
   | 'pedidos'
   | 'entregadores'
@@ -156,6 +163,7 @@ export function AdminPanel({
   isDatabaseEmpty,
   isSeeding,
   onUpdateApproval,
+  onReleaseVipAccess,
   onEditProfile,
   onDeleteProfile,
   onRefreshData,
@@ -165,6 +173,12 @@ export function AdminPanel({
   onConfirmOrderCollected,
 }: AdminPanelProps) {
   const [adminTab, setAdminTab] = useState<AdminSectionTab>('cadastros');
+  const [vipStatusFilter, setVipStatusFilter] = useState<
+    'Todos' | 'pendente' | 'liberado'
+  >('Todos');
+  const [vipSearch, setVipSearch] = useState('');
+  const [releasingVipId, setReleasingVipId] = useState<string | null>(null);
+  const [copiedVipTokenId, setCopiedVipTokenId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'Todos' | ApprovalStatus>(
     'Todos'
   );
@@ -322,9 +336,76 @@ export function AdminPanel({
     );
   }, [completedOrders, paymentFilter]);
 
+  const vipLeadProfiles = useMemo(
+    () => profiles.filter((p) => Boolean(p.isVipLead)),
+    [profiles]
+  );
+
+  const pendingVipLeadsCount = useMemo(
+    () =>
+      vipLeadProfiles.filter((p) => (p.vipStatus || 'pendente') === 'pendente')
+        .length,
+    [vipLeadProfiles]
+  );
+
+  const releasedVipLeadsCount = useMemo(
+    () => vipLeadProfiles.filter((p) => p.vipStatus === 'liberado').length,
+    [vipLeadProfiles]
+  );
+
+  const filteredVipLeads = useMemo(() => {
+    const query = vipSearch.trim().toLowerCase();
+    const queryDigits = onlyDigits(vipSearch);
+    return vipLeadProfiles.filter((lead) => {
+      const leadStatus = lead.vipStatus || 'pendente';
+      if (vipStatusFilter !== 'Todos' && leadStatus !== vipStatusFilter) {
+        return false;
+      }
+      if (query) {
+        const docDigits = onlyDigits(lead.documentNumber || lead.document || '');
+        const phoneDigits = onlyDigits(lead.phone || '');
+        const matchesText =
+          lead.name.toLowerCase().includes(query) ||
+          (lead.vipProfileLabel || '').toLowerCase().includes(query) ||
+          lead.phone.toLowerCase().includes(query);
+        const matchesDigits =
+          queryDigits.length > 0 &&
+          (docDigits.includes(queryDigits) || phoneDigits.includes(queryDigits));
+        if (!matchesText && !matchesDigits) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [vipLeadProfiles, vipStatusFilter, vipSearch]);
+
+  const handleReleaseVipClick = async (profileId: string) => {
+    setReleasingVipId(profileId);
+    try {
+      await onReleaseVipAccess(profileId);
+    } finally {
+      setReleasingVipId(null);
+    }
+  };
+
+  const handleCopyVipInviteUrl = async (leadId: string, url: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      }
+      setCopiedVipTokenId(leadId);
+      window.setTimeout(() => {
+        setCopiedVipTokenId((prev) => (prev === leadId ? null : prev));
+      }, 2400);
+    } catch {
+      // Ignora erro de permissão de clipboard
+    }
+  };
+
   const cadastrosProfiles = useMemo(
     () =>
       profiles.filter((p) => {
+        if (p.isVipLead) return false;
         const cat = getProfileCategory(p);
         return cat === 'pf' || cat === 'pj' || cat === 'admin';
       }),
@@ -333,7 +414,9 @@ export function AdminPanel({
 
   const courierProfiles = useMemo(
     () =>
-      profiles.filter((p) => getProfileCategory(p) === 'entregador'),
+      profiles.filter(
+        (p) => !p.isVipLead && getProfileCategory(p) === 'entregador'
+      ),
     [profiles]
   );
 
@@ -1137,6 +1220,42 @@ export function AdminPanel({
         <button
           type="button"
           role="tab"
+          aria-selected={adminTab === 'vip'}
+          onClick={() => setAdminTab('vip')}
+          className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+            adminTab === 'vip'
+              ? 'bg-emerald-600 text-white'
+              : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Leads VIP</span>
+          {pendingVipLeadsCount > 0 ? (
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                adminTab === 'vip'
+                  ? 'bg-white text-emerald-700'
+                  : 'bg-amber-500 text-white'
+              }`}
+            >
+              {pendingVipLeadsCount}
+            </span>
+          ) : (
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                adminTab === 'vip'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-zinc-100 text-zinc-700'
+              }`}
+            >
+              {vipLeadProfiles.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          role="tab"
           aria-selected={adminTab === 'cadastros'}
           onClick={() => setAdminTab('cadastros')}
           className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -1746,9 +1865,256 @@ export function AdminPanel({
             )}
           </section>
         </div>
+      ) : adminTab === 'vip' ? (
+        /* TAB: Gestão de Leads VIP (Pré-cadastro da Tela Inicial) */
+        <section className="space-y-4">
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+            <div>
+              <h2 className="font-display text-xl font-semibold text-zinc-900">
+                Gestão de Leads VIP (Pré-Cadastro)
+              </h2>
+              <p className="text-xs text-zinc-500">
+                Revise CPF/CNPJ, perfil e WhatsApp dos pré-cadastrados, libere o acesso e envie o convite exclusivo de ativação.
+              </p>
+            </div>
+
+            <div className="relative w-full lg:w-80">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={vipSearch}
+                onChange={(e) => setVipSearch(e.target.value)}
+                placeholder="Buscar por nome, CPF/CNPJ, WhatsApp ou perfil..."
+                className="w-full rounded-lg border border-zinc-300 bg-white pl-8 pr-3 py-2 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 rounded-lg bg-zinc-100 p-1 overflow-x-auto w-fit max-w-full">
+            {(
+              [
+                { value: 'Todos', label: `Todos (${vipLeadProfiles.length})` },
+                {
+                  value: 'pendente',
+                  label: `Pendentes (${pendingVipLeadsCount})`,
+                },
+                {
+                  value: 'liberado',
+                  label: `Liberados (${releasedVipLeadsCount})`,
+                },
+              ] as const
+            ).map((st) => (
+              <button
+                key={st.value}
+                type="button"
+                onClick={() => setVipStatusFilter(st.value)}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  vipStatusFilter === st.value
+                    ? 'bg-white text-zinc-900 shadow-xs font-semibold'
+                    : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
+
+          {filteredVipLeads.length === 0 ? (
+            <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center space-y-2">
+              <Sparkles
+                className="mx-auto h-8 w-8 text-emerald-600"
+                aria-hidden="true"
+              />
+              <p className="text-sm font-medium text-zinc-900">
+                Nenhum lead VIP encontrado para os filtros selecionados.
+              </p>
+              <p className="text-xs text-zinc-500">
+                Novos cadastros realizados no formulário VIP da tela inicial aparecerão aqui automaticamente.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4">
+              {filteredVipLeads.map((lead) => {
+                const leadStatus = lead.vipStatus || 'pendente';
+                const isReleased = leadStatus === 'liberado';
+                const formattedDoc =
+                  formatSmartCpfOrCnpjMask(
+                    lead.documentNumber || lead.document || ''
+                  ) || 'Não informado';
+                const profileLabel =
+                  lead.vipProfileLabel ||
+                  (lead.role === 'entregador'
+                    ? 'Motorista / Entregador'
+                    : lead.personType === 'PJ'
+                    ? 'Lojista / Empresa'
+                    : 'Cliente / Mudança');
+                const inviteUrl = `https://userotajusta.com.br/?convite=${
+                  lead.vipToken || ''
+                }`;
+                const whatsappMessage = `Olá ${lead.name}! Seu acesso VIP ao Rota Justa foi liberado. Conclua seu cadastro agora pelo link: ${inviteUrl}`;
+                const whatsappHref = buildWhatsAppUrl({
+                  phone: lead.phone,
+                  message: whatsappMessage,
+                });
+
+                return (
+                  <article
+                    key={lead.id}
+                    className="rounded-xl border border-zinc-200 bg-white p-4 sm:p-5 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between"
+                  >
+                    <div className="space-y-2.5 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-display text-base font-semibold text-zinc-900">
+                          {lead.name}
+                        </h3>
+                        <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-semibold text-zinc-800">
+                          {lead.role === 'entregador' ? (
+                            <Bike className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                          ) : lead.personType === 'PJ' ? (
+                            <Store className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                          ) : (
+                            <User className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                          )}
+                          <span>{profileLabel}</span>
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide ${
+                            isReleased
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                              : 'border-amber-200 bg-amber-50 text-amber-800'
+                          }`}
+                        >
+                          {isReleased ? 'liberado' : 'pendente'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-x-6 gap-y-1.5 text-xs text-zinc-600 sm:grid-cols-2 lg:grid-cols-4">
+                        <p>
+                          <span className="text-zinc-400">Telefone / WhatsApp:</span>{' '}
+                          <span className="font-mono font-medium text-zinc-900">
+                            {lead.phone}
+                          </span>
+                        </p>
+                        <p>
+                          <span className="text-zinc-400">CPF / CNPJ:</span>{' '}
+                          <span className="font-mono font-medium text-zinc-900 tabular-nums">
+                            {formattedDoc}
+                          </span>
+                        </p>
+                        <p>
+                          <span className="text-zinc-400">Perfil:</span>{' '}
+                          <span className="font-semibold text-zinc-900">
+                            {profileLabel}
+                          </span>
+                        </p>
+                        <p>
+                          <span className="text-zinc-400">Cadastro:</span>{' '}
+                          <span className="font-mono text-zinc-800 tabular-nums">
+                            {formatDateTimeBR(lead.createdAt)}
+                          </span>
+                        </p>
+                      </div>
+
+                      {lead.vipToken && (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
+                          <span className="inline-flex items-center gap-1 font-mono bg-zinc-100 border border-zinc-200 rounded px-2 py-0.5 text-zinc-700">
+                            <KeyRound className="h-3 w-3 text-emerald-600" aria-hidden="true" />
+                            <span>Token: {lead.vipToken}</span>
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {!isReleased ? (
+                        <button
+                          type="button"
+                          disabled={releasingVipId === lead.id}
+                          onClick={() => void handleReleaseVipClick(lead.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
+                        >
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {releasingVipId === lead.id
+                              ? 'Liberando...'
+                              : 'Liberar Acesso'}
+                          </span>
+                        </button>
+                      ) : (
+                        <>
+                          <a
+                            href={whatsappHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap"
+                          >
+                            <MessageCircle
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                            <span>Enviar convite no WhatsApp</span>
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyVipInviteUrl(lead.id, inviteUrl)
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-50 whitespace-nowrap"
+                          >
+                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {copiedVipTokenId === lead.id
+                                ? 'Link copiado!'
+                                : 'Copiar link'}
+                            </span>
+                          </button>
+                        </>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeletingProfile(lead);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 transition-colors hover:bg-red-100 whitespace-nowrap"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Excluir</span>
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
       ) : adminTab === 'cadastros' ? (
         /* TAB: Cadastros PF/PJ e Aprovações */
         <section className="space-y-4">
+          {pendingVipLeadsCount > 0 && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <span>
+                Há{' '}
+                <strong className="font-mono">{pendingVipLeadsCount}</strong>{' '}
+                lead(s) VIP aguardando liberação de acesso na aba{' '}
+                <strong>Leads VIP</strong>.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminTab('vip');
+                  setVipStatusFilter('pendente');
+                }}
+                className="self-start sm:self-auto rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap"
+              >
+                Gerenciar Leads VIP →
+              </button>
+            </div>
+          )}
           {pendingCouriersCount > 0 && (
             <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <span>

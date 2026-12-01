@@ -29,6 +29,11 @@ import {
 } from '../lib/supabaseService';
 import { CargoSize, StoreProduct, VehicleType } from '../types';
 import {
+  formatSmartCpfOrCnpjMask,
+  onlyDigits,
+  validateCpfOrCnpj,
+} from '../utils/documentValidation';
+import {
   formatPhoneMask,
   isValidBrPhone,
 } from '../utils/phoneValidation';
@@ -65,26 +70,20 @@ const VIP_PROFILE_OPTIONS: Array<{
 }> = [
   {
     id: 'lojista',
-    label: 'Lojista',
-    description: 'Vitrine online e entregas locais',
+    label: 'Lojista / Empresa',
+    description: 'Vitrine local, entregas e frotas com tarifa própria por km',
     icon: Store,
   },
   {
-    id: 'frete_empresa',
-    label: 'Empresa de Mudança / Frete',
-    description: 'Frota com tarifa própria por km',
-    icon: Truck,
-  },
-  {
     id: 'entregador',
-    label: 'Entregador',
-    description: 'Entregas com repasse justo via Pix',
+    label: 'Motorista / Entregador',
+    description: 'Entregas e pequenos fretes via Pix sem taxa abusiva',
     icon: Bike,
   },
   {
     id: 'cliente',
-    label: 'Cliente',
-    description: 'Solicitar fretes e comprar local',
+    label: 'Cliente / Mudança',
+    description: 'Solicitar entregas, compras locais e pequenas mudanças',
     icon: User,
   },
 ];
@@ -314,6 +313,7 @@ export function LandingPage({
     useState<VipProfileChoice>('lojista');
   const [vipName, setVipName] = useState<string>('');
   const [vipWhatsapp, setVipWhatsapp] = useState<string>('');
+  const [vipDocument, setVipDocument] = useState<string>('');
   const [vipSubmitting, setVipSubmitting] = useState<boolean>(false);
   const [vipError, setVipError] = useState<string | null>(null);
   const [vipConfirmed, setVipConfirmed] =
@@ -446,18 +446,31 @@ export function LandingPage({
       ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const vipDocumentDigits = onlyDigits(vipDocument);
+  const vipDocumentValidation = useMemo(
+    () => validateCpfOrCnpj(vipDocument),
+    [vipDocument]
+  );
+
   const handleVipSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setVipError(null);
 
     const cleanName = vipName.trim();
     if (cleanName.length < 2) {
-      setVipError('Por favor, informe seu nome completo.');
+      setVipError('Por favor, informe seu nome completo ou nome da empresa.');
       return;
     }
     if (!isValidBrPhone(vipWhatsapp)) {
       setVipError(
         'Informe um WhatsApp válido com DDD (10 ou 11 dígitos, ex.: (51) 99999-0000).'
+      );
+      return;
+    }
+    if (!vipDocumentValidation.valid) {
+      setVipError(
+        vipDocumentValidation.error ||
+          'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.'
       );
       return;
     }
@@ -468,6 +481,7 @@ export function LandingPage({
         profileCategory: vipProfileChoice,
         name: cleanName,
         whatsapp: vipWhatsapp,
+        document: vipDocument,
       });
       setVipConfirmed(result);
       if (!result.alreadyRegistered) {
@@ -1150,10 +1164,15 @@ export function LandingPage({
                     <h3 className="font-display text-xl sm:text-2xl font-bold text-white">
                       Você está na lista prioritária do Rota Justa!
                     </h3>
-                    <p className="text-sm text-zinc-300 max-w-md mx-auto">
+                    <p className="text-sm text-zinc-300 max-w-lg mx-auto leading-relaxed">
                       Recebemos o pré-cadastro de{' '}
                       <strong className="text-white">{vipConfirmed.name}</strong>{' '}
-                      como{' '}
+                      ({vipConfirmed.document ? (
+                        <span className="font-mono text-white">
+                          {vipConfirmed.document}
+                        </span>
+                      ) : null}
+                      ) como{' '}
                       <strong className="text-emerald-300">
                         {vipConfirmed.profileLabel}
                       </strong>{' '}
@@ -1161,7 +1180,13 @@ export function LandingPage({
                       <span className="font-mono text-white">
                         {vipConfirmed.whatsapp}
                       </span>
-                      .
+                      . Assim que seu acesso for liberado, enviaremos o link de ativação no seu WhatsApp.
+                    </p>
+                    <p className="text-[11px] font-mono text-emerald-300/90">
+                      Status atual:{' '}
+                      {vipConfirmed.vipStatus === 'liberado'
+                        ? 'Liberado para ativação'
+                        : 'Pendente de liberação VIP'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
@@ -1179,6 +1204,7 @@ export function LandingPage({
                         setVipConfirmed(null);
                         setVipName('');
                         setVipWhatsapp('');
+                        setVipDocument('');
                         setVipError(null);
                       }}
                       className="rounded-xl border border-white/15 bg-[#0A0F0D] px-4 py-2.5 text-xs sm:text-sm font-semibold text-zinc-300 hover:text-white transition-colors"
@@ -1193,7 +1219,7 @@ export function LandingPage({
                     <span className="block text-xs font-semibold text-zinc-300">
                       1. Selecione seu perfil principal
                     </span>
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                       {VIP_PROFILE_OPTIONS.map((option) => {
                         const Icon = option.icon;
                         const active = vipProfileChoice === option.id;
@@ -1236,13 +1262,13 @@ export function LandingPage({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
                     <div>
                       <label
                         htmlFor="vip-name-input"
                         className="block text-xs font-semibold text-zinc-300 mb-1.5"
                       >
-                        2. Seu Nome ou Nome da Empresa
+                        2. Seu Nome ou Empresa
                       </label>
                       <input
                         id="vip-name-input"
@@ -1250,7 +1276,7 @@ export function LandingPage({
                         required
                         value={vipName}
                         onChange={(e) => setVipName(e.target.value)}
-                        placeholder="Ex: Ana Paula / Transportes Sul"
+                        placeholder="Ex: Ana Paula / Mercado Sul"
                         className="w-full rounded-xl border border-white/15 bg-[#0A0F0D] px-4 py-3 text-sm text-white placeholder:text-zinc-500 focus:border-[#00A86B] focus:outline-none"
                       />
                     </div>
@@ -1260,7 +1286,7 @@ export function LandingPage({
                         htmlFor="vip-whatsapp-input"
                         className="block text-xs font-semibold text-zinc-300 mb-1.5"
                       >
-                        3. WhatsApp com DDD
+                        3. Telefone / WhatsApp com DDD
                       </label>
                       <input
                         id="vip-whatsapp-input"
@@ -1275,6 +1301,51 @@ export function LandingPage({
                         placeholder="(51) 99999-0000"
                         className="w-full rounded-xl border border-white/15 bg-[#0A0F0D] px-4 py-3 font-mono text-sm text-white placeholder:text-zinc-500 focus:border-[#00A86B] focus:outline-none"
                       />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="vip-document-input"
+                        className="block text-xs font-semibold text-zinc-300 mb-1.5"
+                      >
+                        4. CPF ou CNPJ
+                      </label>
+                      <input
+                        id="vip-document-input"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={18}
+                        required
+                        value={vipDocument}
+                        onChange={(e) =>
+                          setVipDocument(
+                            formatSmartCpfOrCnpjMask(e.target.value)
+                          )
+                        }
+                        placeholder="000.000.000-00 ou CNPJ"
+                        className={`w-full rounded-xl border bg-[#0A0F0D] px-4 py-3 font-mono text-sm text-white placeholder:text-zinc-500 focus:outline-none ${
+                          vipDocumentDigits.length === 11 ||
+                          vipDocumentDigits.length === 14
+                            ? vipDocumentValidation.valid
+                              ? 'border-[#00A86B] focus:border-[#00A86B]'
+                              : 'border-red-500/80 focus:border-red-400'
+                            : 'border-white/15 focus:border-[#00A86B]'
+                        }`}
+                      />
+                      {(vipDocumentDigits.length === 11 ||
+                        vipDocumentDigits.length === 14) && (
+                        <p
+                          className={`mt-1 text-[11px] font-medium ${
+                            vipDocumentValidation.valid
+                              ? 'text-emerald-400'
+                              : 'text-red-300'
+                          }`}
+                        >
+                          {vipDocumentValidation.valid
+                            ? `${vipDocumentValidation.kind} válido`
+                            : vipDocumentValidation.error}
+                        </p>
+                      )}
                     </div>
                   </div>
 

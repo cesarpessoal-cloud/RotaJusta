@@ -30,6 +30,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PublicStorefrontPage } from './components/PublicStorefrontPage';
 import { PublicTrackingPage } from './components/PublicTrackingPage';
 import { RotaJustaLogo } from './components/RotaJustaLogo';
+import { VipInviteCompletionModal } from './components/VipInviteCompletionModal';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
 import {
   acceptDeliveryInSupabase,
@@ -55,6 +56,7 @@ import {
   fetchPublicProfilesDirectory,
   fetchWaitingDeliveries,
   mapDbStatusToApproval,
+  releaseVipAccessInSupabase,
   revalidateSessionProfileInSupabase,
   saveMerchantFleetVehiclesInSupabase,
   saveMerchantStorefrontInSupabase,
@@ -127,6 +129,12 @@ function getInitialEcommerceCatalogFlagFromUrl(): boolean {
   if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
   return params.has('catalogo') || params.has('ofertas');
+}
+
+function getInitialInviteTokenFromUrl(): string {
+  if (typeof window === 'undefined') return '';
+  const params = new URLSearchParams(window.location.search);
+  return (params.get('convite') || '').trim();
 }
 
 const SESSION_STORAGE_KEY = 'rota_justa_session';
@@ -205,7 +213,9 @@ export default function App() {
     () => getInitialEcommerceCatalogFlagFromUrl(),
     []
   );
+  const initialInviteToken = useMemo(() => getInitialInviteTokenFromUrl(), []);
   const initialRestoredUser = useMemo(() => readPersistedSession(), []);
+  const [vipInviteToken, setVipInviteToken] = useState<string>(initialInviteToken);
   const [currentUser, setCurrentUser] = useState<Profile | null>(
     () => initialRestoredUser
   );
@@ -1796,6 +1806,41 @@ export default function App() {
     }
   };
 
+  const handleReleaseVipAccess = async (profileId: string) => {
+    try {
+      const updated = await releaseVipAccessInSupabase(profileId);
+      setProfiles((prev) =>
+        prev.map((p) => (p.id === profileId ? updated : p))
+      );
+      showToast(
+        `Acesso VIP de ${updated.name} liberado! Agora você pode enviar o convite pelo WhatsApp.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Erro ao liberar acesso VIP no Supabase.';
+      showToast(`Erro Supabase: ${msg}`);
+    }
+  };
+
+  const handleCloseVipInviteModal = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('convite');
+      window.history.replaceState({}, '', url.toString());
+    }
+    setVipInviteToken('');
+  }, []);
+
+  const handleVipActivationSuccess = async (activatedProfile: Profile) => {
+    handleCloseVipInviteModal();
+    await handleLoginSuccess(activatedProfile);
+    showToast(
+      `Conta VIP ativada com sucesso! Bem-vindo(a), ${activatedProfile.name}!`
+    );
+  };
+
   const handleUpdateBikeRadius = async (
     courierId: string,
     radiusKm: number | null
@@ -2145,6 +2190,17 @@ export default function App() {
           />
         )}
         <OfflineIndicator />
+        {vipInviteToken && (
+          <VipInviteCompletionModal
+            token={vipInviteToken}
+            onClose={handleCloseVipInviteModal}
+            onGoToLogin={() => {
+              handleCloseVipInviteModal();
+              handleOpenLogin();
+            }}
+            onActivationSuccess={handleVipActivationSuccess}
+          />
+        )}
         {toast && (
           <div
             role="status"
@@ -2519,6 +2575,7 @@ export default function App() {
                 isDatabaseEmpty={isDatabaseEmpty}
                 isSeeding={isSeeding}
                 onUpdateApproval={handleUpdateApproval}
+                onReleaseVipAccess={handleReleaseVipAccess}
                 onEditProfile={handleEditProfile}
                 onDeleteProfile={handleDeleteProfile}
                 onRefreshData={() => loadRoleWorkspaceData(currentUser, false)}
@@ -2646,6 +2703,15 @@ export default function App() {
           currentUser={currentUser}
           onClose={() => setIsAccountModalOpen(false)}
           onProfileUpdated={handleAccountUpdated}
+        />
+      )}
+
+      {vipInviteToken && (
+        <VipInviteCompletionModal
+          token={vipInviteToken}
+          onClose={handleCloseVipInviteModal}
+          onGoToLogin={handleCloseVipInviteModal}
+          onActivationSuccess={handleVipActivationSuccess}
         />
       )}
 

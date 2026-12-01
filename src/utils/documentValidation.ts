@@ -35,6 +35,58 @@ export function formatCpfOrCnpj(
   return formatCpfMask(digits);
 }
 
+export function formatSmartCpfOrCnpjMask(value: string): string {
+  const digits = onlyDigits(value).slice(0, 14);
+  if (!digits) return '';
+  if (digits.length <= 11) {
+    return formatCpfMask(digits);
+  }
+  return formatCnpjMask(digits);
+}
+
+export interface CpfOrCnpjValidationResult {
+  valid: boolean;
+  kind: 'CPF' | 'CNPJ' | null;
+  digits: string;
+  formatted: string;
+  error?: string;
+}
+
+export function validateCpfOrCnpj(raw: string): CpfOrCnpjValidationResult {
+  const digits = onlyDigits(raw).slice(0, 14);
+  if (digits.length === 11) {
+    const valid = isValidCpf(digits);
+    return {
+      valid,
+      kind: 'CPF',
+      digits,
+      formatted: formatCpfMask(digits),
+      error: valid
+        ? undefined
+        : 'CPF matematicamente inválido. Confira os 11 dígitos informados.',
+    };
+  }
+  if (digits.length === 14) {
+    const valid = isValidCnpj(digits);
+    return {
+      valid,
+      kind: 'CNPJ',
+      digits,
+      formatted: formatCnpjMask(digits),
+      error: valid
+        ? undefined
+        : 'CNPJ matematicamente inválido. Confira os 14 dígitos informados.',
+    };
+  }
+  return {
+    valid: false,
+    kind: null,
+    digits,
+    formatted: formatSmartCpfOrCnpjMask(digits),
+    error: 'Informe um CPF válido (11 dígitos) ou CNPJ válido (14 dígitos).',
+  };
+}
+
 /**
  * Validação matemática oficial de CPF (Módulo 11).
  * Rejeita sequências com todos os dígitos repetidos e valida os 2 dígitos verificadores.
