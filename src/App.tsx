@@ -58,6 +58,7 @@ import {
   fetchPublicProfilesDirectory,
   fetchWaitingDeliveries,
   mapDbStatusToApproval,
+  markArrivedAtDeliveryInSupabase,
   releaseVipAccessInSupabase,
   revalidateSessionProfileInSupabase,
   saveMerchantFleetVehiclesInSupabase,
@@ -88,6 +89,7 @@ import {
   VehicleType,
 } from './types';
 import { formatVehicleModelAndColor } from './utils/courierIdentity';
+import { onlyDigits } from './utils/documentValidation';
 import {
   formatBRL,
   formatDateTimeBR,
@@ -118,6 +120,22 @@ import {
   normalizeCourierVehicleCategory,
 } from './utils/vehicleCompatibility';
 import { canAccessMerchantStorefront } from './utils/storefront';
+
+function matchesBuyerOrMerchantScope(order: Order, user: Profile): boolean {
+  if (
+    order.merchantId === user.id ||
+    order.buyerId === user.id ||
+    order.storefrontOrder?.customerId === user.id
+  ) {
+    return true;
+  }
+  const userCpf = onlyDigits(user.documentNumber || user.document || '');
+  return Boolean(
+    userCpf &&
+      order.buyerCpf &&
+      onlyDigits(order.buyerCpf) === userCpf
+  );
+}
 
 function getInitialTrackingCodeFromUrl(): string {
   if (typeof window === 'undefined') return '';
@@ -596,8 +614,7 @@ export default function App() {
               const activeUser = currentUserRef.current;
               if (
                 activeUser?.role === 'lojista' &&
-                freshOrder.merchantId !== activeUser.id &&
-                freshOrder.storefrontOrder?.customerId !== activeUser.id
+                !matchesBuyerOrMerchantScope(freshOrder, activeUser)
               ) {
                 return;
               }
@@ -669,8 +686,7 @@ export default function App() {
               const activeUser = currentUserRef.current;
               if (
                 activeUser?.role === 'lojista' &&
-                rawUpdated.merchantId !== activeUser.id &&
-                rawUpdated.storefrontOrder?.customerId !== activeUser.id
+                !matchesBuyerOrMerchantScope(rawUpdated, activeUser)
               ) {
                 return;
               }
@@ -750,9 +766,7 @@ export default function App() {
                 const isViewingMerchantWorkspace = Boolean(
                   activeUser &&
                     ((activeUser.role === 'lojista' &&
-                      (updatedOrder.merchantId === activeUser.id ||
-                        updatedOrder.storefrontOrder?.customerId ===
-                          activeUser.id)) ||
+                      matchesBuyerOrMerchantScope(updatedOrder, activeUser)) ||
                       (activeUser.role === 'admin' &&
                         adminViewRef.current === 'lojista'))
                 );
@@ -956,12 +970,19 @@ export default function App() {
               : approvedMerchants[0]?.id || ''
           );
         } else if (user.role === 'lojista') {
+          const userCpf = onlyDigits(
+            user.documentNumber || user.document || ''
+          );
           const [directory, officialPix, allRatings, merchantOrders] =
             await Promise.all([
               fetchPublicProfilesDirectory(),
               fetchPlatformPixKey(),
               fetchAllRatingsInSupabase().catch(() => [] as Rating[]),
-              fetchDeliveriesForMerchant(user.id),
+              fetchDeliveriesForMerchant(
+                user.id,
+                undefined,
+                userCpf || undefined
+              ),
             ]);
           const couriers = directory.filter(
             (p) =>
@@ -1729,6 +1750,22 @@ export default function App() {
       waitingOrders.find((o) => o.id === orderId) ||
       orders.find((o) => o.id === orderId);
     if (!targetOrder || targetOrder.status !== 'Aguardando') return;
+    if (
+      !isOrderCompatibleWithVehicle(
+        targetOrder.type,
+        courier.vehicleType,
+        targetOrder.distanceKm,
+        courier.bikeMaxRadiusKm,
+        targetOrder.requestedVehicle
+      )
+    ) {
+      showToast(
+        `Corrida bloqueada pela trava de veículo: requer outro modal diferente de ${
+          courier.vehicleType || 'seu veículo'
+        }.`
+      );
+      return;
+    }
 
     const propulsion = courier.propulsion || 'Combustão';
     const settlement = getCourierSettlementForOrder(
@@ -1780,7 +1817,7 @@ export default function App() {
       setWaitingOrders((prev) => prev.filter((o) => o.id !== orderId));
       setNewOfferBanner((prev) => (prev?.id === orderId ? null : prev));
       showToast(
-        `Trabalho aceito por ${courier.name} e atualizado para "em_rota" no Supabase.`
+        `Corrida ${targetOrder.code} aceita por ${courier.name}! Vá até a loja para retirar o pedido.`
       );
     } catch (err) {
       const msg =
@@ -1924,6 +1961,46 @@ export default function App() {
     }
   };
 
+  const handleMarkArrivedAtDelivery = async (
+    orderId: string,
+    stopSequence?: number
+  ) => {
+    const targetOrder = orders.find((o) => o.id === orderId);
+    if (!targetOrder) return;
+
+    try {
+      const updatedOrder = await markArrivedAtDeliveryInSupabase({
+        orderId,
+        stopSequence,
+        profilesList:
+          profilesRef.current.length > 0
+            ? profilesRef.current
+            : approvedCouriersRef.current,
+      });
+
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...updatedOrder,
+                merchantPhone: updatedOrder.merchantPhone || o.merchantPhone,
+              }
+            : o
+        )
+      );
+
+      showToast(
+        `Chegada no local informada (${targetOrder.code})! Peça o código de 4 dígitos ao comprador para finalizar.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Erro ao informar chegada no local de entrega.';
+      showToast(`Erro Supabase: ${msg}`);
+    }
+  };
+
   const handleCompleteOrder = async (
     orderId: string,
     confirmationCode: string
@@ -1931,15 +2008,6 @@ export default function App() {
     const targetOrder = orders.find((o) => o.id === orderId);
     if (!targetOrder) {
       throw new Error('Pedido não encontrado para finalização.');
-    }
-
-    const allDone =
-      targetOrder.stops.length > 0 &&
-      targetOrder.stops.every((s) => s.delivered);
-    if (!allDone) {
-      throw new Error(
-        'Confirme todas as paradas da corrida antes de finalizar a entrega.'
-      );
     }
 
     const assignedCourier =
@@ -1959,6 +2027,8 @@ export default function App() {
       setOrders((prev) =>
         prev.map((o) => (o.id === orderId ? updatedOrder : o))
       );
+      setWaitingOrders((prev) => prev.filter((o) => o.id !== orderId));
+      setNewOfferBanner((prev) => (prev?.id === orderId ? null : prev));
       const bonusMsg =
         (updatedOrder.evBonusApplied ?? 0) > 0 ? ' (com -50% Taxa Bike/EV)' : '';
       showToast(
@@ -2458,6 +2528,13 @@ export default function App() {
               setPreviewEcommerceCatalog(false);
               setMerchantWorkspaceTab('entregas');
             }}
+            onOrderCreated={(createdOrder) => {
+              setOrders((prev) =>
+                prev.some((o) => o.id === createdOrder.id)
+                  ? prev.map((o) => (o.id === createdOrder.id ? createdOrder : o))
+                  : [createdOrder, ...prev]
+              );
+            }}
             onBackToLanding={handleBackToLandingFromEcommerce}
             onOpenLogin={handleOpenLogin}
             onOpenRegister={handleOpenRegister}
@@ -2592,12 +2669,11 @@ export default function App() {
           onOrderCreated={(createdOrder) => {
             if (
               currentUser.role === 'admin' ||
-              createdOrder.merchantId === currentUser.id ||
-              createdOrder.storefrontOrder?.customerId === currentUser.id
+              matchesBuyerOrMerchantScope(createdOrder, currentUser)
             ) {
               setOrders((prev) =>
                 prev.some((o) => o.id === createdOrder.id)
-                  ? prev
+                  ? prev.map((o) => (o.id === createdOrder.id ? createdOrder : o))
                   : [createdOrder, ...prev]
               );
             }
@@ -2650,6 +2726,18 @@ export default function App() {
             setPreviewEcommerceCatalog(false);
             setStorefrontInitialProductId(productId || null);
             setPreviewStorefrontMerchantId(merchantId);
+          }}
+          onOrderCreated={(createdOrder) => {
+            if (
+              currentUser.role === 'admin' ||
+              matchesBuyerOrMerchantScope(createdOrder, currentUser)
+            ) {
+              setOrders((prev) =>
+                prev.some((o) => o.id === createdOrder.id)
+                  ? prev.map((o) => (o.id === createdOrder.id ? createdOrder : o))
+                  : [createdOrder, ...prev]
+              );
+            }
           }}
         />
         <OfflineIndicator />
@@ -2992,6 +3080,7 @@ export default function App() {
                 onAcceptOrder={handleAcceptOrder}
                 onSendQuickNotice={handleSendCourierQuickNotice}
                 onConfirmOrderCollected={handleConfirmOrderCollected}
+                onMarkArrivedAtDelivery={handleMarkArrivedAtDelivery}
                 onConfirmStop={handleConfirmStop}
                 onCompleteOrder={handleCompleteOrder}
                 onUpdateBikeRadius={handleUpdateBikeRadius}
@@ -3154,6 +3243,7 @@ export default function App() {
                 onAcceptOrder={handleAcceptOrder}
                 onSendQuickNotice={handleSendCourierQuickNotice}
                 onConfirmOrderCollected={handleConfirmOrderCollected}
+                onMarkArrivedAtDelivery={handleMarkArrivedAtDelivery}
                 onConfirmStop={handleConfirmStop}
                 onCompleteOrder={handleCompleteOrder}
                 onUpdateBikeRadius={handleUpdateBikeRadius}

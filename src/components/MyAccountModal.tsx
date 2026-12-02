@@ -24,8 +24,8 @@ import {
   updateAccessPinInSupabase,
   updateBasicAccountInfoInSupabase,
   updateCourierIdentityInSupabase,
+  updateFinancialPayoutInfoInSupabase,
   updateLoginIdentifierInSupabase,
-  updatePixKeyInSupabase,
 } from '../lib/supabaseService';
 import {
   PixKeyType,
@@ -117,15 +117,19 @@ export function MyAccountModal({
     text: string;
   } | null>(null);
 
-  // Pix Key State (Entregador / Motorista / Admin)
+  // Pix Key & Split Financial State (Lojista / Entregador / Motorista / Admin)
   const canUsePixKey =
+    currentUser.role === 'lojista' ||
     currentUser.role === 'entregador' ||
     currentUser.role === 'motorista' ||
     currentUser.role === 'admin';
-  const [pixKeyType, setPixKeyType] = useState<PixKeyType>(() =>
-    inferPixKeyType(currentUser.pixKey)
+  const [pixKeyType, setPixKeyType] = useState<PixKeyType>(
+    () => currentUser.pixKeyType || inferPixKeyType(currentUser.pixKey)
   );
   const [pixKeyInput, setPixKeyInput] = useState(currentUser.pixKey || '');
+  const [asaasWalletIdInput, setAsaasWalletIdInput] = useState(
+    currentUser.asaasWalletId || ''
+  );
   const [isSavingPix, setIsSavingPix] = useState(false);
   const [pixMsg, setPixMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
@@ -258,29 +262,37 @@ export function MyAccountModal({
     if (!pixKeyInput.trim()) {
       setPixMsg({
         type: 'err',
-        text: 'Informe uma Chave Pix válida (CPF, telefone, e-mail ou chave aleatória).',
+        text: 'Informe uma Chave PIX válida para recebimento.',
       });
       return;
     }
 
     setIsSavingPix(true);
     try {
-      const updated = await updatePixKeyInSupabase(
-        currentUser.id,
-        pixKeyInput.trim()
+      const updated = await updateFinancialPayoutInfoInSupabase({
+        profileId: currentUser.id,
+        pixKeyType,
+        pixKey: pixKeyInput.trim(),
+        asaasWalletId: asaasWalletIdInput.trim() || undefined,
+      });
+      onProfileUpdated(
+        updated,
+        'Dados financeiros (PIX / Split) salvos com sucesso no Supabase.'
       );
-      onProfileUpdated(updated, 'Chave Pix salva com sucesso no Supabase.');
       setPixMsg({
         type: 'ok',
         text:
           currentUser.role === 'admin'
-            ? 'Chave Pix oficial da plataforma atualizada no Supabase.'
-            : 'Sua Chave Pix para recebimentos foi atualizada no Supabase.',
+            ? 'Dados financeiros e Chave PIX oficial da plataforma atualizados no Supabase.'
+            : 'Dados financeiros (Chave PIX e Wallet ID Asaas) atualizados no Supabase.',
       });
     } catch (err) {
       setPixMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Erro ao salvar Chave Pix.',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Erro ao salvar dados financeiros.',
       });
     } finally {
       setIsSavingPix(false);
@@ -1101,38 +1113,36 @@ export function MyAccountModal({
             </form>
           )}
 
-          {/* Section 1.5: Chave Pix (Entregador / Motorista / Admin) */}
+          {/* Section 1.5: Dados Financeiros para Recebimento (PIX / Split) */}
           {canUsePixKey && (
             <form
               onSubmit={handleSavePixKey}
               className="rounded-xl border border-emerald-200 bg-white p-5 space-y-4"
             >
-              <div className="flex items-center justify-between gap-2 border-b border-zinc-100 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-3">
                 <div className="flex items-center gap-2">
                   <QrCode
                     className="h-4 w-4 text-emerald-600"
                     aria-hidden="true"
                   />
                   <h3 className="font-display text-sm font-semibold text-zinc-900">
-                    {currentUser.role === 'admin'
-                      ? 'Chave Pix Oficial da Plataforma RotaJusta'
-                      : 'Chave Pix para Recebimentos'}
+                    Dados Financeiros para Recebimento (PIX / Split)
                   </h3>
                 </div>
                 <span className="text-[11px] font-medium text-emerald-700">
                   {currentUser.role === 'admin'
-                    ? 'Exibida nos pedidos Pix Plataforma'
-                    : 'Exibida para Pix Direto e repasses'}
+                    ? 'Conta oficial RotaJusta (Split)'
+                    : 'Repasse automático após confirmação de entrega'}
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-5">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-6">
                 <div className="sm:col-span-2">
                   <label
                     htmlFor="acc-pix-type"
                     className="block text-xs font-semibold text-zinc-700 mb-1.5"
                   >
-                    Tipo de Chave Pix
+                    Tipo de Chave PIX
                   </label>
                   <select
                     id="acc-pix-type"
@@ -1148,12 +1158,12 @@ export function MyAccountModal({
                   </select>
                 </div>
 
-                <div className="sm:col-span-3">
+                <div className="sm:col-span-4">
                   <label
                     htmlFor="acc-pix-key"
                     className="block text-xs font-semibold text-zinc-700 mb-1.5"
                   >
-                    Chave Pix
+                    Chave PIX para Recebimento
                   </label>
                   <input
                     id="acc-pix-key"
@@ -1163,6 +1173,26 @@ export function MyAccountModal({
                     placeholder={getPixKeyPlaceholder(pixKeyType)}
                     className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
                   />
+                </div>
+
+                <div className="sm:col-span-6">
+                  <label
+                    htmlFor="acc-asaas-wallet"
+                    className="block text-xs font-semibold text-zinc-700 mb-1.5"
+                  >
+                    Wallet ID Asaas (para Split automático)
+                  </label>
+                  <input
+                    id="acc-asaas-wallet"
+                    type="text"
+                    value={asaasWalletIdInput}
+                    onChange={(e) => setAsaasWalletIdInput(e.target.value)}
+                    placeholder="Ex: wal_00000123456789abcdef (opcional se ainda não possuir)"
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-sm text-zinc-900 placeholder:font-sans placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    Utilizado para dividir automaticamente os repasses entre loja, entregador e plataforma quando o pedido é concluído com o código de 4 dígitos.
+                  </p>
                 </div>
               </div>
 
@@ -1184,7 +1214,9 @@ export function MyAccountModal({
                   disabled={isSavingPix}
                   className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                 >
-                  {isSavingPix ? 'Salvando...' : 'Salvar Chave Pix'}
+                  {isSavingPix
+                    ? 'Salvando...'
+                    : 'Salvar Dados Financeiros (PIX / Split)'}
                 </button>
               </div>
             </form>

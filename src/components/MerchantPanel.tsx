@@ -35,6 +35,7 @@ import {
   StructuredAddressValue,
 } from '../utils/addressLookup';
 import { calculateOsrmDistanceKmWithFallback } from '../utils/osrmRouting';
+import { onlyDigits } from '../utils/documentValidation';
 import { generateConfirmationCode4Digits } from '../lib/supabaseService';
 import { AddressAutocompleteFields } from './AddressAutocompleteFields';
 import {
@@ -385,14 +386,26 @@ export function MerchantPanel({
   const seededSalesOwnerRef = useRef<string>('');
 
   const scopedOwnerId = lockedMerchant?.id || activeMerchant?.id || '';
+  const scopedUserCpf = onlyDigits(
+    lockedMerchant?.documentNumber ||
+      lockedMerchant?.document ||
+      activeMerchant?.documentNumber ||
+      activeMerchant?.document ||
+      ''
+  );
   const scopedOrders = useMemo(() => {
-    if (!scopedOwnerId) return [];
+    if (!scopedOwnerId && !scopedUserCpf) return [];
     return orders.filter(
       (order) =>
-        order.merchantId === scopedOwnerId ||
-        order.storefrontOrder?.customerId === scopedOwnerId
+        (scopedOwnerId &&
+          (order.merchantId === scopedOwnerId ||
+            order.buyerId === scopedOwnerId ||
+            order.storefrontOrder?.customerId === scopedOwnerId)) ||
+        (scopedUserCpf &&
+          Boolean(order.buyerCpf) &&
+          onlyDigits(order.buyerCpf || '') === scopedUserCpf)
     );
-  }, [orders, scopedOwnerId]);
+  }, [orders, scopedOwnerId, scopedUserCpf]);
 
   useEffect(() => {
     if (!scopedOwnerId) return;
@@ -1227,6 +1240,13 @@ export function MerchantPanel({
       flowDirection,
       pickupSchedule,
       merchantId: lockedMerchant?.id || activeMerchant?.id || '',
+      buyerId: isPfAccount
+        ? lockedMerchant?.id || activeMerchant?.id || undefined
+        : undefined,
+      buyerCpf: isPfAccount ? scopedUserCpf || undefined : undefined,
+      buyerPhone: isPfAccount
+        ? lockedMerchant?.phone || activeMerchant?.phone || undefined
+        : undefined,
       merchantName:
         lockedMerchant?.businessName ||
         lockedMerchant?.name ||
@@ -1544,6 +1564,7 @@ export function MerchantPanel({
             sectionId="merchant-orders-priority-section"
             isPfAccount={isPfAccount}
             scopedOwnerId={scopedOwnerId}
+            scopedUserCpf={scopedUserCpf}
             ordersScopeTab={ordersScopeTab}
             onChangeOrdersScopeTab={setOrdersScopeTab}
             onResetStatusFilter={setStatusFilter}

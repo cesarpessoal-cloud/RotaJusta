@@ -27,6 +27,7 @@ import {
   VehicleType,
 } from '../types';
 import { formatVehicleModelAndColor } from '../utils/courierIdentity';
+import { onlyDigits } from '../utils/documentValidation';
 import { formatPaymentMethodLabel } from '../utils/pix';
 import { formatPickupCode } from '../utils/pickupCode';
 import {
@@ -44,6 +45,7 @@ import {
   extractBrPhoneDigits,
   formatShortTimeBR,
   getOrderShortSummary,
+  getRealTimeStageLabel,
   isOrderAssignedActive,
   isOrderInProgress,
   QUICK_NOTICE_META,
@@ -68,6 +70,7 @@ interface MerchantOrdersListSectionProps {
   sectionId?: string;
   isPfAccount: boolean;
   scopedOwnerId: string;
+  scopedUserCpf?: string;
   ordersScopeTab: 'em_curso' | 'finalizados';
   onChangeOrdersScopeTab: (tab: 'em_curso' | 'finalizados') => void;
   onResetStatusFilter: (status: 'Todos' | OrderStatus) => void;
@@ -115,6 +118,7 @@ export function MerchantOrdersListSection({
   sectionId = 'merchant-orders-priority-section',
   isPfAccount,
   scopedOwnerId,
+  scopedUserCpf,
   ordersScopeTab,
   onChangeOrdersScopeTab,
   onResetStatusFilter,
@@ -285,9 +289,21 @@ export function MerchantOrdersListSection({
             const isAssignedActive = isOrderAssignedActive(order.status);
             const isCollecting = collectingOrderId === order.id;
             const isBuyerPurchase =
-              Boolean(scopedOwnerId) &&
-              order.storefrontOrder?.customerId === scopedOwnerId &&
-              order.merchantId !== scopedOwnerId;
+              order.merchantId !== scopedOwnerId &&
+              ((Boolean(scopedOwnerId) &&
+                (order.buyerId === scopedOwnerId ||
+                  order.storefrontOrder?.customerId === scopedOwnerId)) ||
+                (Boolean(scopedUserCpf) &&
+                  Boolean(order.buyerCpf) &&
+                  onlyDigits(order.buyerCpf || '') ===
+                    onlyDigits(scopedUserCpf || '')));
+            const realTimeStageLabel = getRealTimeStageLabel(order);
+            const isAwaitingStorefrontPix =
+              Boolean(order.storefrontOrder) &&
+              (!order.financialStatus ||
+                order.financialStatus === 'aguardando_pagamento') &&
+              (!order.paymentStatus ||
+                order.paymentStatus === 'pendente_pagamento');
 
             const createdMs = new Date(order.createdAt).getTime();
             const elapsedMs = Number.isNaN(createdMs)
@@ -361,8 +377,13 @@ export function MerchantOrdersListSection({
                         }
                       />
                       {order.assignedCourierName && (
-                        <span className="text-xs font-medium text-emerald-900">
-                          · Entregador: {order.assignedCourierName}
+                        <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-white/90 px-2 py-0.5 text-xs font-semibold text-emerald-900">
+                          <span>Entregador: {order.assignedCourierName}</span>
+                        </span>
+                      )}
+                      {isInProgress && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-white/90 px-2 py-0.5 text-[11px] font-semibold text-zinc-700">
+                          <span>Etapa: {realTimeStageLabel}</span>
                         </span>
                       )}
                     </div>
@@ -388,14 +409,36 @@ export function MerchantOrdersListSection({
                         )}
                     </p>
 
-                    {isInProgress && order.confirmationCode && (
-                      <p className="inline-flex items-center gap-1.5 rounded-md border border-zinc-300 bg-white/90 px-2.5 py-1 text-[11px] font-semibold text-zinc-800">
-                        <span>Código de Confirmação na Entrega:</span>
-                        <strong className="font-mono text-xs font-black tracking-widest text-zinc-950">
-                          {order.confirmationCode}
-                        </strong>
-                      </p>
-                    )}
+                    {isInProgress &&
+                      isBuyerPurchase &&
+                      isAwaitingStorefrontPix && (
+                        <p className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-950">
+                          <span>
+                            Aguardando Pagamento PIX ({order.code}) — código de
+                            entrega liberado após confirmação em custódia
+                          </span>
+                        </p>
+                      )}
+
+                    {isInProgress &&
+                      order.confirmationCode &&
+                      (!isBuyerPurchase || !isAwaitingStorefrontPix) && (
+                        <div className="inline-flex flex-col gap-0.5 rounded-xl border-2 border-emerald-400 bg-emerald-50 px-3 py-2 text-emerald-950 shadow-2xs">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-900">
+                              CÓDIGO DE CONFIRMAÇÃO DE ENTREGA:
+                            </span>
+                            <strong className="rounded-md bg-emerald-700 px-2.5 py-0.5 font-mono text-sm font-black tracking-[0.2em] text-white tabular-nums">
+                              {order.confirmationCode}
+                            </strong>
+                          </div>
+                          {isBuyerPurchase && (
+                            <span className="text-[11px] font-medium text-emerald-800">
+                              Informe ao entregador somente no ato do recebimento.
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                     {isAssignedActive && order.courierQuickNotice && (
                       <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800">

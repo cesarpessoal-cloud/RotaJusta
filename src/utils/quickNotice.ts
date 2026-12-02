@@ -49,10 +49,10 @@ export const QUICK_NOTICE_META: Record<CourierQuickNoticeType, QuickNoticeMeta> 
   chegou_entrega: {
     type: 'chegou_entrega',
     stage: 'delivery',
-    courierButtonLabel: 'Cheguei na entrega',
+    courierButtonLabel: 'Cheguei no Local de Entrega',
     clientHeadline: 'Entregador chegou no local de entrega!',
     clientSubtext:
-      'O entregador já está na portaria/calçada com o pedido. Receba a encomenda para finalizar.',
+      'O entregador já está no local de entrega. Tenha em mãos o código de confirmação de 4 dígitos e informe apenas ao receber o pedido.',
     tone: 'emerald',
   },
 };
@@ -102,6 +102,33 @@ export function isOrderFinished(status: OrderStatus): boolean {
 
 export function isOrderAssignedActive(status: OrderStatus): boolean {
   return status === 'Em Rota' || status === 'Coletado / Retirado';
+}
+
+export function getRealTimeStageLabel(order: Order): string {
+  if (order.status === 'Entregue') return 'Entregue';
+  if (order.status === 'Cancelado') return 'Cancelado';
+  if (
+    order.courierStage === 'chegou_no_local' ||
+    order.courierQuickNotice?.type === 'chegou_entrega'
+  ) {
+    return 'Chegou no Local de Entrega';
+  }
+  if (
+    order.courierStage === 'em_rota' ||
+    order.status === 'Coletado / Retirado' ||
+    Boolean(order.collectedAt)
+  ) {
+    return 'Em Rota de Entrega';
+  }
+  if (
+    order.status === 'Em Rota' ||
+    order.courierStage === 'aceito' ||
+    order.courierStage === 'em_coleta' ||
+    Boolean(order.assignedCourierId)
+  ) {
+    return 'Em Coleta (A caminho da loja)';
+  }
+  return 'Aguardando Entregador';
 }
 
 export function formatShortTimeBR(iso?: string): string {

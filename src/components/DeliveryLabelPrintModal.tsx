@@ -36,6 +36,25 @@ function formatBrPhoneDisplay(rawDigits?: string | null): string | null {
   return rawDigits;
 }
 
+function extractCleanRecipientComplement(rawNote?: string | null): string {
+  if (!rawNote) return '';
+  const cleanedSegments = rawNote
+    .split(/\s*·\s*/)
+    .map((seg) => seg.trim())
+    .filter((seg) => {
+      if (!seg) return false;
+      const lower = seg.toLowerCase();
+      return (
+        !lower.startsWith('pedido vitrine:') &&
+        !lower.startsWith('produtos:') &&
+        !lower.startsWith('frete:') &&
+        !lower.startsWith('total:') &&
+        !lower.startsWith('whatsapp:')
+      );
+    });
+  return cleanedSegments.join(' · ');
+}
+
 export function DeliveryLabelPrintModal({
   order,
   merchantProfile,
@@ -135,25 +154,6 @@ export function DeliveryLabelPrintModal({
     }
     if (order.freightDetails?.accessNote) {
       parts.push(`Acesso: ${order.freightDetails.accessNote}`);
-    }
-    if (order.storefrontOrder?.items?.length) {
-      parts.push(
-        `Itens: ${order.storefrontOrder.items
-          .map((it) => `${it.quantity}x ${it.name}`)
-          .join(', ')}`
-      );
-    }
-    const stopNotes = order.stops
-      .map((s) =>
-        s.recipientNote
-          ? order.stops.length > 1
-            ? `Parada #${s.sequence}: ${s.recipientNote}`
-            : s.recipientNote
-          : null
-      )
-      .filter((v): v is string => Boolean(v));
-    if (stopNotes.length > 0) {
-      parts.push(...stopNotes);
     }
     return parts;
   }, [order]);
@@ -356,7 +356,7 @@ export function DeliveryLabelPrintModal({
                           <span className="font-semibold">
                             Complemento / Referência:
                           </span>{' '}
-                          {primaryStop.recipientNote ||
+                          {extractCleanRecipientComplement(primaryStop.recipientNote) ||
                             order.freightDetails?.accessNote ||
                             'Não informado'}
                         </p>
@@ -376,6 +376,9 @@ export function DeliveryLabelPrintModal({
                           stop.recipientNote || stop.expectedRecipient
                         )
                       );
+                      const cleanStopCompl = extractCleanRecipientComplement(
+                        stop.recipientNote
+                      );
                       return (
                         <div
                           key={stop.id}
@@ -394,8 +397,7 @@ export function DeliveryLabelPrintModal({
                             {stop.address} · <strong>{stop.neighborhood}</strong>
                           </p>
                           <p className="text-zinc-700 leading-snug">
-                            Compl./Ref.:{' '}
-                            {stop.recipientNote || 'Não informado'}
+                            Compl./Ref.: {cleanStopCompl || 'Não informado'}
                           </p>
                         </div>
                       );
@@ -404,6 +406,51 @@ export function DeliveryLabelPrintModal({
                 )}
               </section>
             </div>
+
+            {/* Itens e Valores do Pedido (separado do complemento do destinatário) */}
+            {order.storefrontOrder && order.storefrontOrder.items.length > 0 && (
+              <section className="border-b-2 border-dashed border-zinc-900 py-3 space-y-1.5">
+                <h3 className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-900">
+                  Itens e Valores do Pedido
+                </h3>
+                <ul className="space-y-0.5 text-[11px] text-zinc-900">
+                  {order.storefrontOrder.items.map((item) => (
+                    <li
+                      key={item.productId}
+                      className="flex items-center justify-between gap-2"
+                    >
+                      <span>
+                        <strong className="font-mono">{item.quantity}x</strong>{' '}
+                        {item.name}
+                      </span>
+                      <span className="font-mono font-semibold tabular-nums">
+                        {formatBRL(item.lineTotal)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="border-t border-zinc-300 pt-1 space-y-0.5 text-[11px] text-zinc-700">
+                  <div className="flex justify-between">
+                    <span>Subtotal Produtos</span>
+                    <span className="font-mono tabular-nums">
+                      {formatBRL(order.storefrontOrder.productsSubtotal)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Frete RotaJusta</span>
+                    <span className="font-mono tabular-nums">
+                      {formatBRL(order.storefrontOrder.freightTotal)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between font-bold text-zinc-950">
+                    <span>Total do Pedido</span>
+                    <span className="font-mono tabular-nums">
+                      {formatBRL(order.storefrontOrder.grandTotal)}
+                    </span>
+                  </div>
+                </div>
+              </section>
+            )}
 
             {/* Financial Status Highlight */}
             <section className="border-b-2 border-dashed border-zinc-900 py-3">

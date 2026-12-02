@@ -5,6 +5,7 @@ import {
   CourierDocumentsBundle,
   CourierQuickNotice,
   CourierQuickNoticeType,
+  CourierStage,
   DeliveryStop,
   FinancialCustodyStatus,
   MerchantStorefrontConfig,
@@ -16,6 +17,7 @@ import {
   PersonType,
   PickupSchedule,
   PickupScheduleMode,
+  PixKeyType,
   PixPaymentMethod,
   PjFleetVehicle,
   Profile,
@@ -88,7 +90,9 @@ interface DbProfileRow {
   phone?: string | null;
   email?: string | null;
   accepts_marketing?: boolean | null;
+  pix_key_type?: string | null;
   pix_key?: string | null;
+  asaas_wallet_id?: string | null;
   person_type?: string | null;
   document_number?: string | null;
   company_legal_name?: string | null;
@@ -126,6 +130,9 @@ interface DbDeliveryRow {
   merchant_id?: string | null;
   seller_id?: string | null;
   requester_id?: string | null;
+  buyer_id?: string | null;
+  buyer_cpf?: string | null;
+  buyer_phone?: string | null;
   type: OrderType;
   pickup_address: string;
   delivery_region: string;
@@ -149,12 +156,14 @@ interface DbDeliveryRow {
   driver_id: string | null;
   driver_name: string | null;
   source_channel: string | null;
+  delivery_code?: string | null;
   codigo_confirmacao?: string | null;
   valor_loja?: number | null;
   valor_entregador?: number | null;
   comissao_plataforma?: number | null;
   status_financeiro?: string | null;
   asaas_split_response?: string | null;
+  arrived_at_delivery_at?: string | null;
   completed_at?: string | null;
   created_at?: string | null;
 }
@@ -298,6 +307,28 @@ async function getDeliveryOwnershipColumns(): Promise<DeliveryOwnershipColumn[]>
     })();
   }
   return cachedDeliveryOwnershipColsPromise;
+}
+
+const DELIVERY_BUYER_CANDIDATES = ['buyer_id', 'buyer_cpf'] as const;
+type DeliveryBuyerColumn = (typeof DELIVERY_BUYER_CANDIDATES)[number];
+let cachedDeliveryBuyerColsPromise: Promise<DeliveryBuyerColumn[]> | null = null;
+
+async function getDeliveryBuyerColumns(): Promise<DeliveryBuyerColumn[]> {
+  if (!cachedDeliveryBuyerColsPromise) {
+    cachedDeliveryBuyerColsPromise = (async () => {
+      const results = await Promise.all(
+        DELIVERY_BUYER_CANDIDATES.map(async (col) => {
+          const { error } = await supabase
+            .from('deliveries')
+            .select(col)
+            .limit(0);
+          return error ? null : col;
+        })
+      );
+      return results.filter((c): c is DeliveryBuyerColumn => c !== null);
+    })();
+  }
+  return cachedDeliveryBuyerColsPromise;
 }
 
 interface DbDeliveryStopRow {
@@ -537,6 +568,62 @@ function formatDeliveryCode(id: string): string {
 
 const COURIER_ID_META_PREFIX = '__RJ_ID__:';
 const CUSTOMER_ADDR_META_PREFIX = '__RJ_ADDR__:';
+const PAY_META_REGEX = /\s*\[RJPAY:([^\]]*)\]/g;
+
+interface FinancialPayoutMeta {
+  t?: PixKeyType;
+  w?: string;
+}
+
+function normalizePixKeyTypeValue(raw?: string | null): PixKeyType | undefined {
+  if (!raw) return undefined;
+  const clean = raw.trim();
+  if (
+    clean === 'CPF/CNPJ' ||
+    clean === 'CPF' ||
+    clean === 'E-mail' ||
+    clean === 'Telefone' ||
+    clean === 'Chave Aleatória'
+  ) {
+    return clean;
+  }
+  return undefined;
+}
+
+function extractPaymentMetaTag(raw?: string | null): {
+  cleanedRaw: string;
+  payMeta: FinancialPayoutMeta | null;
+} {
+  if (!raw) {
+    return { cleanedRaw: '', payMeta: null };
+  }
+  const match = raw.match(/\[RJPAY:([^\]]*)\]/);
+  let payMeta: FinancialPayoutMeta | null = null;
+  if (match && match[1]) {
+    try {
+      payMeta = JSON.parse(decodeURIComponent(match[1])) as FinancialPayoutMeta;
+    } catch {
+      payMeta = null;
+    }
+  }
+  const cleanedRaw = raw.replace(PAY_META_REGEX, '').trim();
+  return { cleanedRaw, payMeta };
+}
+
+function mergePaymentMetaTag(
+  cleanedRaw: string | null | undefined,
+  payMeta: FinancialPayoutMeta | null
+): string | null {
+  const base = (cleanedRaw || '').replace(PAY_META_REGEX, '').trim();
+  const compact: FinancialPayoutMeta = {};
+  if (payMeta?.t) compact.t = payMeta.t;
+  if (payMeta?.w?.trim()) compact.w = payMeta.w.trim();
+  if (Object.keys(compact).length === 0) {
+    return base || null;
+  }
+  const tag = `[RJPAY:${encodeURIComponent(JSON.stringify(compact))}]`;
+  return base ? `${base}\n${tag}` : tag;
+}
 
 interface CustomerAddressMeta {
   addr?: string;
@@ -646,9 +733,14 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
     : '';
   const formattedDoc = formatCpfOrCnpj(docDigits, resolvedPersonType);
 
+  const { cleanedRaw: rawCompanyNoPay, payMeta } = extractPaymentMetaTag(
+    row.company_legal_name
+  );
+  const companyFieldForMeta = rawCompanyNoPay || null;
+
   const isVipLeadRow = Boolean(
-    row.company_legal_name &&
-      row.company_legal_name.startsWith('__RJ_VIP_LEAD__:')
+    companyFieldForMeta &&
+      companyFieldForMeta.startsWith('__RJ_VIP_LEAD__:')
   );
   let vipLeadMeta: {
     cat?: string;
@@ -660,10 +752,10 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
     relAt?: string;
     ts?: string;
   } | null = null;
-  if (isVipLeadRow && row.company_legal_name) {
+  if (isVipLeadRow && companyFieldForMeta) {
     try {
       vipLeadMeta = JSON.parse(
-        row.company_legal_name.slice('__RJ_VIP_LEAD__:'.length)
+        companyFieldForMeta.slice('__RJ_VIP_LEAD__:'.length)
       ) as {
         cat?: string;
         pl?: string;
@@ -693,15 +785,15 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
 
   const customerAddrMeta = isVipLeadRow
     ? null
-    : decodeCustomerAddressMeta(row.company_legal_name);
+    : decodeCustomerAddressMeta(companyFieldForMeta);
   const fallbackMeta =
     isVipLeadRow || customerAddrMeta
       ? null
-      : decodeCourierIdentityMeta(row.company_legal_name);
+      : decodeCourierIdentityMeta(companyFieldForMeta);
   const { cleanLegalName, storefront } =
     fallbackMeta || isVipLeadRow || customerAddrMeta
       ? { cleanLegalName: undefined, storefront: undefined }
-      : decodeStorefrontMetaFromCompanyName(row.company_legal_name);
+      : decodeStorefrontMetaFromCompanyName(companyFieldForMeta);
 
   const resolvedAvatar = row.avatar_url || fallbackMeta?.a || undefined;
   const resolvedModel = row.vehicle_model || fallbackMeta?.m || undefined;
@@ -740,6 +832,13 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
     effectiveApproval === 'Aprovado' &&
     Boolean(fallbackMeta?.ver || fallbackMeta?.docs);
 
+  const resolvedPixKeyType =
+    normalizePixKeyTypeValue(row.pix_key_type) ||
+    normalizePixKeyTypeValue(payMeta?.t) ||
+    undefined;
+  const resolvedAsaasWalletId =
+    row.asaas_wallet_id?.trim() || payMeta?.w?.trim() || undefined;
+
   return {
     id: row.id,
     role: row.role || 'entregador',
@@ -754,7 +853,9 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
     phone: vipLeadMeta?.wa || row.phone || '',
     email: row.email || undefined,
     acceptsMarketing: Boolean(row.accepts_marketing),
+    pixKeyType: resolvedPixKeyType,
     pixKey: row.pix_key || undefined,
+    asaasWalletId: resolvedAsaasWalletId,
     neighborhood:
       storefront?.storeNeighborhood ||
       fallbackMeta?.nb ||
@@ -1070,12 +1171,24 @@ function normalizeOrderFromRows(
   const splMatch = rawSource.match(/\[SPL:([^|\]]*)\|([^|\]]*)\|([^\]]*)\]/);
   const asaasMatch = rawSource.match(/\[ASAAS:([^|\]]*)\|([^\]]*)\]/);
   const cmpMatch = rawSource.match(/\[CMP:([^\]]+)\]/);
+  const buyerMatch = rawSource.match(/\[BUYER:([a-zA-Z0-9-]+)\]/);
+  const bcpfMatch = rawSource.match(/\[BCPF:(\d{11,14})\]/);
+  const bphoneMatch = rawSource.match(/\[BPHONE:([^\]]+)\]/);
+  const stgMatch = rawSource.match(
+    /\[STG:(aceito|em_coleta|em_rota|chegou_no_local|entregue)\]/i
+  );
+  const arrMatch = rawSource.match(/\[ARR:([^\]]+)\]/);
 
   const cleanMerchantName =
     rawSource
       .replace(/\s*\[PIX:(?:plataforma|direto)\]/g, '')
       .replace(/\s*\[UID:[a-zA-Z0-9-]+\]/g, '')
       .replace(/\s*\[CUST:[a-zA-Z0-9-]+\]/g, '')
+      .replace(/\s*\[BUYER:[a-zA-Z0-9-]+\]/g, '')
+      .replace(/\s*\[BCPF:\d{11,14}\]/g, '')
+      .replace(/\s*\[BPHONE:[^\]]*\]/g, '')
+      .replace(/\s*\[STG:[^\]]*\]/g, '')
+      .replace(/\s*\[ARR:[^\]]*\]/g, '')
       .replace(/\s*\[DIR:(?:enviar|receber)\]/g, '')
       .replace(/\s*\[VEH:(?:bike|moto|carro|utilitario)\]/gi, '')
       .replace(/\s*\[AGD:[^\]]*\]/g, '')
@@ -1121,6 +1234,9 @@ function normalizeOrderFromRows(
       : 'pendente_pagamento';
 
   const extractedConfirmationCode =
+    (row.delivery_code && /^\d{4}$/.test(row.delivery_code.trim())
+      ? row.delivery_code.trim()
+      : undefined) ||
     (row.codigo_confirmacao && /^\d{4}$/.test(row.codigo_confirmacao.trim())
       ? row.codigo_confirmacao.trim()
       : undefined) ||
@@ -1161,6 +1277,59 @@ function normalizeOrderFromRows(
       ? Number(splMatch[3])
       : appliedFee;
 
+  const extractedBuyerId =
+    row.buyer_id ||
+    buyerMatch?.[1] ||
+    extractedStorefrontOrder?.customerId ||
+    undefined;
+  const extractedBuyerCpf =
+    onlyDigits(row.buyer_cpf || bcpfMatch?.[1] || '') || undefined;
+  let decodedBuyerPhone: string | undefined;
+  if (bphoneMatch?.[1]) {
+    try {
+      decodedBuyerPhone = decodeURIComponent(bphoneMatch[1]);
+    } catch {
+      decodedBuyerPhone = bphoneMatch[1];
+    }
+  }
+  const extractedBuyerPhone =
+    row.buyer_phone ||
+    decodedBuyerPhone ||
+    extractedStorefrontOrder?.customerPhone ||
+    undefined;
+
+  const arrivedEvent = historyEvents.find((e) => e.type === 'chegou_entrega');
+  const extractedArrivedAt =
+    row.arrived_at_delivery_at ||
+    arrMatch?.[1] ||
+    arrivedEvent?.updatedAt ||
+    undefined;
+
+  const rawStage = stgMatch?.[1]?.toLowerCase() as CourierStage | undefined;
+  let resolvedCourierStage: CourierStage | undefined;
+  if (resolvedOrderStatus === 'Entregue') {
+    resolvedCourierStage = 'entregue';
+  } else if (
+    rawStage === 'chegou_no_local' ||
+    extractedQuickNotice?.type === 'chegou_entrega' ||
+    Boolean(extractedArrivedAt)
+  ) {
+    resolvedCourierStage = 'chegou_no_local';
+  } else if (
+    rawStage === 'em_rota' ||
+    resolvedOrderStatus === 'Coletado / Retirado' ||
+    Boolean(extractedCollectedAt)
+  ) {
+    resolvedCourierStage = 'em_rota';
+  } else if (
+    rawStage === 'em_coleta' ||
+    rawStage === 'aceito' ||
+    resolvedOrderStatus === 'Em Rota' ||
+    Boolean(row.driver_id)
+  ) {
+    resolvedCourierStage = rawStage === 'em_coleta' ? 'em_coleta' : 'aceito';
+  }
+
   return {
     id: row.id,
     code: formatDeliveryCode(row.id),
@@ -1171,6 +1340,9 @@ function normalizeOrderFromRows(
     merchantId: extractedMerchantId,
     merchantName: cleanMerchantName,
     merchantPhone: merchantProfile?.phone || undefined,
+    buyerId: extractedBuyerId,
+    buyerCpf: extractedBuyerCpf,
+    buyerPhone: extractedBuyerPhone,
     merchantRatingAvg: merchantProfile?.ratingAvg,
     merchantRatingCount: merchantProfile?.ratingCount,
     pickupAddress: parsedPickup.address,
@@ -1242,6 +1414,7 @@ function normalizeOrderFromRows(
     appliedPlatformFee: resolvedOrderStatus !== 'Aguardando' ? appliedFee : undefined,
     evBonusApplied,
     netCourierPayout: resolvedOrderStatus !== 'Aguardando' ? driverPayout : undefined,
+    courierStage: resolvedCourierStage,
     courierQuickNotice:
       resolvedOrderStatus === 'Em Rota' ||
       resolvedOrderStatus === 'Coletado / Retirado'
@@ -1250,6 +1423,7 @@ function normalizeOrderFromRows(
     courierNoticeHistory:
       historyEvents.length > 0 ? historyEvents : undefined,
     collectedAt: extractedCollectedAt,
+    arrivedAtDeliveryAt: extractedArrivedAt,
     completedAt: resolvedCompletedAt,
     createdAt: row.created_at || new Date().toISOString(),
   };
@@ -1852,30 +2026,45 @@ export async function fetchAllDeliveries(
 
 export async function fetchDeliveriesForMerchant(
   merchantProfileId: string,
-  profilesList?: Profile[]
+  profilesList?: Profile[],
+  buyerCpf?: string
 ): Promise<Order[]> {
   const cleanId = String(merchantProfileId || '').trim();
-  if (!cleanId) return [];
+  const cleanCpf = onlyDigits(buyerCpf || '');
+  if (!cleanId && !cleanCpf) return [];
 
   const safeFilterId = cleanId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const ownershipCols = await getDeliveryOwnershipColumns();
+  const [ownershipCols, buyerCols] = await Promise.all([
+    getDeliveryOwnershipColumns(),
+    getDeliveryBuyerColumns(),
+  ]);
 
   let query = supabase
     .from('deliveries')
     .select('*')
     .order('created_at', { ascending: false });
 
-  if (ownershipCols.length > 0 && safeFilterId) {
-    const orFilters = [
-      ...ownershipCols.map((col) => `${col}.eq.${safeFilterId}`),
-      `source_channel.ilike.%[UID:${safeFilterId}]%`,
-      `source_channel.ilike.%[CUST:${safeFilterId}]%`,
-    ];
+  const orFilters: string[] = [];
+  if (safeFilterId) {
+    for (const col of ownershipCols) {
+      orFilters.push(`${col}.eq.${safeFilterId}`);
+    }
+    if (buyerCols.includes('buyer_id')) {
+      orFilters.push(`buyer_id.eq.${safeFilterId}`);
+    }
+    orFilters.push(`source_channel.ilike.%[UID:${safeFilterId}]%`);
+    orFilters.push(`source_channel.ilike.%[CUST:${safeFilterId}]%`);
+    orFilters.push(`source_channel.ilike.%[BUYER:${safeFilterId}]%`);
+  }
+  if (cleanCpf) {
+    if (buyerCols.includes('buyer_cpf')) {
+      orFilters.push(`buyer_cpf.eq.${cleanCpf}`);
+    }
+    orFilters.push(`source_channel.ilike.%[BCPF:${cleanCpf}]%`);
+  }
+
+  if (orFilters.length > 0) {
     query = query.or(orFilters.join(','));
-  } else {
-    query = query.or(
-      `source_channel.ilike.%[UID:${cleanId}]%,source_channel.ilike.%[CUST:${cleanId}]%`
-    );
   }
 
   const { data, error } = await query;
@@ -1892,11 +2081,21 @@ export async function fetchDeliveriesForMerchant(
 
   return deliveryRows
     .map((d) => normalizeOrderFromRows(d, stopsMap.get(d.id) || [], profileMap))
-    .filter(
-      (order) =>
-        order.merchantId === cleanId ||
-        order.storefrontOrder?.customerId === cleanId
-    );
+    .filter((order) => {
+      if (cleanId) {
+        if (
+          order.merchantId === cleanId ||
+          order.buyerId === cleanId ||
+          order.storefrontOrder?.customerId === cleanId
+        ) {
+          return true;
+        }
+      }
+      if (cleanCpf && order.buyerCpf && onlyDigits(order.buyerCpf) === cleanCpf) {
+        return true;
+      }
+      return false;
+    });
 }
 
 export async function fetchDeliveriesForCourier(
@@ -2338,6 +2537,90 @@ export async function updatePixKeyInSupabase(
   return normalizeProfileFromRow(data as unknown as DbProfileRow);
 }
 
+export async function updateFinancialPayoutInfoInSupabase(params: {
+  profileId: string;
+  pixKeyType: PixKeyType;
+  pixKey: string;
+  asaasWalletId?: string;
+}): Promise<Profile> {
+  const cleanKey = params.pixKey.trim();
+  const cleanWallet = (params.asaasWalletId || '').trim();
+
+  const { data: existingRow } = await supabase
+    .from('profiles')
+    .select('company_legal_name')
+    .eq('id', params.profileId)
+    .maybeSingle();
+
+  const existingLegalRaw = (
+    existingRow as { company_legal_name?: string | null } | null
+  )?.company_legal_name;
+  const mergedCompanyLegal = mergePaymentMetaTag(existingLegalRaw, {
+    t: params.pixKeyType,
+    w: cleanWallet || undefined,
+  });
+
+  const { data, error } = await runProfileQuery((cols) =>
+    supabase
+      .from('profiles')
+      .update({
+        pix_key: cleanKey || null,
+        pix_key_type: params.pixKeyType,
+        asaas_wallet_id: cleanWallet || null,
+        company_legal_name: mergedCompanyLegal,
+      })
+      .eq('id', params.profileId)
+      .select(cols)
+      .single()
+  );
+
+  if (
+    error &&
+    (error.code === 'PGRST204' ||
+      error.code === '42703' ||
+      error.message.includes('pix_key_type') ||
+      error.message.includes('asaas_wallet_id'))
+  ) {
+    const retryRes = await runProfileQuery((cols) =>
+      supabase
+        .from('profiles')
+        .update({
+          pix_key: cleanKey || null,
+          company_legal_name: mergedCompanyLegal,
+        })
+        .eq('id', params.profileId)
+        .select(cols)
+        .single()
+    );
+
+    if (retryRes.error) {
+      throw new Error(retryRes.error.message);
+    }
+
+    const normalizedFallback = normalizeProfileFromRow(
+      retryRes.data as unknown as DbProfileRow
+    );
+    return {
+      ...normalizedFallback,
+      pixKeyType: params.pixKeyType,
+      pixKey: cleanKey || undefined,
+      asaasWalletId: cleanWallet || undefined,
+    };
+  }
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  const normalized = normalizeProfileFromRow(data as unknown as DbProfileRow);
+  return {
+    ...normalized,
+    pixKeyType: normalized.pixKeyType || params.pixKeyType,
+    pixKey: normalized.pixKey ?? (cleanKey || undefined),
+    asaasWalletId: normalized.asaasWalletId ?? (cleanWallet || undefined),
+  };
+}
+
 export async function fetchPlatformPixKey(): Promise<string | null> {
   const { data, error } = await supabase
     .from('profiles')
@@ -2367,7 +2650,9 @@ export async function updateProfileStatusInSupabase(
   const existingLegalRaw = (
     existingRow as { company_legal_name?: string | null } | null
   )?.company_legal_name;
-  const existingCourierMeta = decodeCourierIdentityMeta(existingLegalRaw);
+  const { cleanedRaw: existingCleanCompany, payMeta: statusPayMeta } =
+    extractPaymentMetaTag(existingLegalRaw);
+  const existingCourierMeta = decodeCourierIdentityMeta(existingCleanCompany);
   const isCourierProfile =
     existingRole === 'entregador' ||
     existingRole === 'motorista' ||
@@ -2387,16 +2672,19 @@ export async function updateProfileStatusInSupabase(
               : existingCourierMeta.docs.verifiedAt,
         }
       : undefined;
-    updatedCourierMetaEncoded = encodeCourierIdentityMeta({
-      ...(existingCourierMeta || {}),
-      ds: dbStatus,
-      ver: approvalStatus === 'Aprovado',
-      verAt:
-        approvalStatus === 'Aprovado'
-          ? existingCourierMeta?.verAt || nowIso
-          : undefined,
-      docs: nextDocs,
-    });
+    updatedCourierMetaEncoded = mergePaymentMetaTag(
+      encodeCourierIdentityMeta({
+        ...(existingCourierMeta || {}),
+        ds: dbStatus,
+        ver: approvalStatus === 'Aprovado',
+        verAt:
+          approvalStatus === 'Aprovado'
+            ? existingCourierMeta?.verAt || nowIso
+            : undefined,
+        docs: nextDocs,
+      }),
+      statusPayMeta
+    );
   }
 
   const runStatusUpdate = async (statusToWrite: DbApprovalStatus) =>
@@ -2498,6 +2786,7 @@ export async function adminUpdateProfileInSupabase(
 
   let preservedStorefront: MerchantStorefrontConfig | undefined;
   let existingCourierMeta: CourierIdentityFallbackMeta | null = null;
+  let preservedPayMeta: FinancialPayoutMeta | null = null;
   {
     const { data: existingRow } = await supabase
       .from('profiles')
@@ -2507,28 +2796,34 @@ export async function adminUpdateProfileInSupabase(
     const existingLegalRaw = (
       existingRow as { company_legal_name?: string | null } | null
     )?.company_legal_name;
-    existingCourierMeta = decodeCourierIdentityMeta(existingLegalRaw);
+    const { cleanedRaw: existingWithoutPay, payMeta } =
+      extractPaymentMetaTag(existingLegalRaw);
+    preservedPayMeta = payMeta;
+    existingCourierMeta = decodeCourierIdentityMeta(existingWithoutPay);
     if (input.role === 'lojista' || input.role === 'admin') {
       preservedStorefront =
-        decodeStorefrontMetaFromCompanyName(existingLegalRaw).storefront;
+        decodeStorefrontMetaFromCompanyName(existingWithoutPay).storefront;
     }
   }
 
   const fallbackMetaEncoded =
     isDriverOrCourier && input.personType !== 'PJ'
-      ? encodeCourierIdentityMeta({
-          ...(existingCourierMeta || {}),
-          a: cleanAvatarUrl || undefined,
-          m: cleanVehicleModel || undefined,
-          c: cleanVehicleColor || undefined,
-          p: cleanVehiclePlate || undefined,
-          ds: mapApprovalToDbStatus(input.approvalStatus),
-          ver: input.approvalStatus === 'Aprovado',
-          verAt:
-            input.approvalStatus === 'Aprovado'
-              ? existingCourierMeta?.verAt || new Date().toISOString()
-              : undefined,
-        })
+      ? mergePaymentMetaTag(
+          encodeCourierIdentityMeta({
+            ...(existingCourierMeta || {}),
+            a: cleanAvatarUrl || undefined,
+            m: cleanVehicleModel || undefined,
+            c: cleanVehicleColor || undefined,
+            p: cleanVehiclePlate || undefined,
+            ds: mapApprovalToDbStatus(input.approvalStatus),
+            ver: input.approvalStatus === 'Aprovado',
+            verAt:
+              input.approvalStatus === 'Aprovado'
+                ? existingCourierMeta?.verAt || new Date().toISOString()
+                : undefined,
+          }),
+          preservedPayMeta
+        )
       : null;
 
   const baseCompanyLegalName =
@@ -2548,9 +2843,12 @@ export async function adminUpdateProfileInSupabase(
     company_legal_name:
       isDriverOrCourier && input.personType !== 'PJ'
         ? fallbackMetaEncoded
-        : encodeStorefrontMetaInCompanyName(
-            baseCompanyLegalName,
-            preservedStorefront
+        : mergePaymentMetaTag(
+            encodeStorefrontMetaInCompanyName(
+              baseCompanyLegalName,
+              preservedStorefront
+            ),
+            preservedPayMeta
           ),
     status: dbApprovalStatus,
     pix_key: input.pixKey?.trim() || null,
@@ -2661,18 +2959,21 @@ export async function updateCourierIdentityInSupabase(params: {
     .select('company_legal_name')
     .eq('id', params.profileId)
     .maybeSingle();
-  const existingCourierMeta = decodeCourierIdentityMeta(
-    (existingRow as { company_legal_name?: string | null } | null)
-      ?.company_legal_name
-  );
+  const rawLegalWithPay = (
+    existingRow as { company_legal_name?: string | null } | null
+  )?.company_legal_name;
+  const { cleanedRaw: existingCleanCompany, payMeta } =
+    extractPaymentMetaTag(rawLegalWithPay);
+  const existingCourierMeta = decodeCourierIdentityMeta(existingCleanCompany);
 
-  const fallbackMetaEncoded = encodeCourierIdentityMeta({
+  const fallbackMetaRaw = encodeCourierIdentityMeta({
     ...(existingCourierMeta || {}),
     a: cleanAvatar || undefined,
     m: cleanModel || undefined,
     c: cleanColor || undefined,
     p: cleanPlate || undefined,
   });
+  const fallbackMetaEncoded = mergePaymentMetaTag(fallbackMetaRaw, payMeta);
 
   const basePayload: Record<string, unknown> = {
     vehicle_type: params.vehicleType,
@@ -3330,6 +3631,24 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
     (order.platformCommission ?? order.standardPlatformFee).toFixed(2)
   );
 
+  const cleanBuyerId = String(
+    order.buyerId || order.storefrontOrder?.customerId || ''
+  ).trim();
+  const cleanBuyerCpf = onlyDigits(order.buyerCpf || '');
+  const cleanBuyerPhone = String(
+    order.buyerPhone || order.storefrontOrder?.customerPhone || ''
+  ).trim();
+
+  if (cleanBuyerId) {
+    sourceTags.push(`[BUYER:${cleanBuyerId}]`);
+  }
+  if (cleanBuyerCpf) {
+    sourceTags.push(`[BCPF:${cleanBuyerCpf}]`);
+  }
+  if (cleanBuyerPhone) {
+    sourceTags.push(`[BPHONE:${encodeURIComponent(cleanBuyerPhone)}]`);
+  }
+
   if (order.freightDetails?.selectedFleetVehicleId) {
     const fltPayload = encodeURIComponent(
       JSON.stringify({
@@ -3402,6 +3721,10 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
       pickup_deadline_at: order.pickupSchedule?.deadlineAt
         ? new Date(order.pickupSchedule.deadlineAt).toISOString()
         : null,
+      buyer_id: cleanBuyerId || null,
+      buyer_cpf: cleanBuyerCpf || null,
+      buyer_phone: cleanBuyerPhone || null,
+      delivery_code: confirmationCode,
       codigo_confirmacao: confirmationCode,
       valor_loja: storePayout,
       valor_entregador: courierSplitPayout,
@@ -3423,12 +3746,42 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
         firstTry.error.message.includes('request_direction') ||
         firstTry.error.message.includes('pickup_scheduled_at') ||
         firstTry.error.message.includes('pickup_deadline_at') ||
+        firstTry.error.message.includes('buyer_id') ||
+        firstTry.error.message.includes('buyer_cpf') ||
+        firstTry.error.message.includes('buyer_phone') ||
+        firstTry.error.message.includes('delivery_code') ||
         firstTry.error.message.includes('codigo_confirmacao') ||
         firstTry.error.message.includes('valor_loja') ||
         firstTry.error.message.includes('valor_entregador') ||
         firstTry.error.message.includes('comissao_plataforma') ||
         firstTry.error.message.includes('status_financeiro'))
     ) {
+      const retryWithoutBuyerCols = await supabase
+        .from('deliveries')
+        .insert({
+          ...payloadBase,
+          payment_method: chosenMethod,
+          request_direction:
+            order.flowDirection === 'receber' ? 'receive' : 'send',
+          pickup_scheduled_at: order.pickupSchedule?.readyAt
+            ? new Date(order.pickupSchedule.readyAt).toISOString()
+            : null,
+          pickup_deadline_at: order.pickupSchedule?.deadlineAt
+            ? new Date(order.pickupSchedule.deadlineAt).toISOString()
+            : null,
+          codigo_confirmacao: confirmationCode,
+          valor_loja: storePayout,
+          valor_entregador: courierSplitPayout,
+          comissao_plataforma: platformCommission,
+          status_financeiro: initialFinancialStatus,
+        })
+        .select('*')
+        .single();
+
+      if (!retryWithoutBuyerCols.error) {
+        return retryWithoutBuyerCols;
+      }
+
       const retryWithoutCustodyCols = await supabase
         .from('deliveries')
         .insert({
@@ -3525,6 +3878,10 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
   return {
     ...normalized,
     merchantId: normalized.merchantId || cleanMerchantId,
+    buyerId: normalized.buyerId || cleanBuyerId || undefined,
+    buyerCpf: normalized.buyerCpf || cleanBuyerCpf || undefined,
+    buyerPhone: normalized.buyerPhone || cleanBuyerPhone || undefined,
+    confirmationCode: normalized.confirmationCode || confirmationCode,
   };
 }
 
@@ -3637,6 +3994,11 @@ export async function acceptDeliveryInSupabase(
     /\s*\[SPL:[^\]]*\]/g,
     `[SPL:${storePayout.toFixed(2)}|${settlement.netPayout.toFixed(2)}|${settlement.platformFee.toFixed(2)}]`
   );
+  const updatedSourceWithStage = replaceOrAppendSourceTag(
+    updatedSourceWithSplit,
+    /\s*\[STG:[^\]]*\]/g,
+    '[STG:aceito]'
+  );
 
   let { data: updatedRow, error } = await supabase
     .from('deliveries')
@@ -3648,7 +4010,7 @@ export async function acceptDeliveryInSupabase(
       driver_payout: settlement.netPayout,
       valor_entregador: settlement.netPayout,
       comissao_plataforma: settlement.platformFee,
-      source_channel: updatedSourceWithSplit,
+      source_channel: updatedSourceWithStage,
     })
     .eq('id', order.id)
     .in('status', ['disponivel', 'aguardando'])
@@ -3671,7 +4033,7 @@ export async function acceptDeliveryInSupabase(
         driver_name: courier.name,
         platform_fee: settlement.platformFee,
         driver_payout: settlement.netPayout,
-        source_channel: updatedSourceWithSplit,
+        source_channel: updatedSourceWithStage,
       })
       .eq('id', order.id)
       .in('status', ['disponivel', 'aguardando'])
@@ -3940,13 +4302,15 @@ export async function confirmOrderCollectedInSupabase(params: {
 
   const baseSource = rawExistingSource
     .replace(/\s*\[COL:[^\]]*\]/g, '')
+    .replace(/\s*\[STG:[^\]]*\]/g, '')
     .replace(/\s*\[AVISO:[^\]]*\]/g, '')
     .replace(/\s*\[EVT:[^\]]*\]/g, '')
     .trim();
 
   const colTag = `[COL:${nowIso}]`;
+  const stgTag = '[STG:em_rota]';
   const noticeTag = `[AVISO:pedido_coletado|${nowIso}]`;
-  const nextSourceChannel = `${baseSource} ${colTag} ${noticeTag} ${trimmedHistory}`
+  const nextSourceChannel = `${baseSource} ${colTag} ${stgTag} ${noticeTag} ${trimmedHistory}`
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -4002,7 +4366,114 @@ export async function confirmOrderCollectedInSupabase(params: {
       normalized.status === 'Em Rota'
         ? 'Coletado / Retirado'
         : normalized.status,
+    courierStage: 'em_rota',
     collectedAt: normalized.collectedAt || nowIso,
+    courierQuickNotice: normalized.courierQuickNotice || fallbackNotice,
+    courierNoticeHistory:
+      normalized.courierNoticeHistory &&
+      normalized.courierNoticeHistory.length > 0
+        ? normalized.courierNoticeHistory
+        : [fallbackNotice],
+  };
+}
+
+export async function markArrivedAtDeliveryInSupabase(params: {
+  orderId: string;
+  stopSequence?: number;
+  profilesList?: Profile[];
+}): Promise<Order> {
+  const { orderId, stopSequence, profilesList } = params;
+  const nowIso = new Date().toISOString();
+
+  const { data: currentRow } = await supabase
+    .from('deliveries')
+    .select('source_channel')
+    .eq('id', orderId)
+    .maybeSingle();
+
+  const rawExistingSource = String(
+    (currentRow as { source_channel?: string | null } | null)
+      ?.source_channel || 'Lojista Porto Alegre'
+  );
+
+  const existingEvents = rawExistingSource.match(/\[EVT:[^\]]*\]/g) || [];
+  const arrivedEvtTag = stopSequence
+    ? `[EVT:chegou_entrega|${nowIso}|${stopSequence}]`
+    : `[EVT:chegou_entrega|${nowIso}]`;
+  const trimmedHistory = [...existingEvents, arrivedEvtTag]
+    .slice(-8)
+    .join(' ');
+
+  const baseSource = rawExistingSource
+    .replace(/\s*\[STG:[^\]]*\]/g, '')
+    .replace(/\s*\[ARR:[^\]]*\]/g, '')
+    .replace(/\s*\[AVISO:[^\]]*\]/g, '')
+    .replace(/\s*\[EVT:[^\]]*\]/g, '')
+    .trim();
+
+  const stgTag = '[STG:chegou_no_local]';
+  const arrTag = `[ARR:${nowIso}]`;
+  const noticeTag = stopSequence
+    ? `[AVISO:chegou_entrega|${nowIso}|${stopSequence}]`
+    : `[AVISO:chegou_entrega|${nowIso}]`;
+  const nextSourceChannel = `${baseSource} ${stgTag} ${arrTag} ${noticeTag} ${trimmedHistory}`
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let { data: updatedRow, error } = await supabase
+    .from('deliveries')
+    .update({
+      courier_notice: 'chegou_entrega',
+      courier_notice_at: nowIso,
+      source_channel: nextSourceChannel,
+    })
+    .eq('id', orderId)
+    .select('*')
+    .single();
+
+  if (
+    error &&
+    (error.code === 'PGRST204' ||
+      error.code === '42703' ||
+      error.message.includes('courier_notice'))
+  ) {
+    const retryRes = await supabase
+      .from('deliveries')
+      .update({
+        source_channel: nextSourceChannel,
+      })
+      .eq('id', orderId)
+      .select('*')
+      .single();
+
+    updatedRow = retryRes.data;
+    error = retryRes.error;
+  }
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  const rowObj = updatedRow as DbDeliveryRow;
+  const stopsMap = await fetchStopsForDeliveries([rowObj.id]);
+  const profileMap = new Map(
+    (profilesList || []).map((p) => [p.id, p] as const)
+  );
+  const normalized = normalizeOrderFromRows(
+    rowObj,
+    stopsMap.get(rowObj.id) || [],
+    profileMap
+  );
+
+  const fallbackNotice = buildCourierQuickNotice(
+    'chegou_entrega',
+    nowIso,
+    stopSequence
+  );
+  return {
+    ...normalized,
+    courierStage: 'chegou_no_local',
+    arrivedAtDeliveryAt: normalized.arrivedAtDeliveryAt || nowIso,
     courierQuickNotice: normalized.courierQuickNotice || fallbackNotice,
     courierNoticeHistory:
       normalized.courierNoticeHistory &&
@@ -4325,9 +4796,13 @@ export async function completeDeliveryInSupabase(
   const rawSource = String(dbRow.source_channel || 'Lojista Porto Alegre');
   const codeTagMatch = rawSource.match(/\[CODE:(\d{4})\]/);
   const storedCode =
+    (dbRow.delivery_code && /^\d{4}$/.test(dbRow.delivery_code.trim())
+      ? dbRow.delivery_code.trim()
+      : undefined) ||
     (dbRow.codigo_confirmacao && /^\d{4}$/.test(dbRow.codigo_confirmacao.trim())
       ? dbRow.codigo_confirmacao.trim()
-      : undefined) || codeTagMatch?.[1];
+      : undefined) ||
+    codeTagMatch?.[1];
 
   const cleanInputCode = (confirmationCodeInput || '')
     .replace(/\D/g, '')
@@ -4341,7 +4816,7 @@ export async function completeDeliveryInSupabase(
 
   if (storedCode && cleanInputCode !== storedCode) {
     throw new Error(
-      'Código de confirmação de 4 dígitos incorreto. Solicite o código ao cliente para liberar o pagamento.'
+      'Código de confirmação de 4 dígitos incorreto. Confirme o código com o cliente para liberar o pagamento.'
     );
   }
 
@@ -4382,8 +4857,24 @@ export async function completeDeliveryInSupabase(
   });
 
   const completedAt = splitResult.releasedAt;
-  const sourceWithFin = replaceOrAppendSourceTag(
+
+  // Marca paradas pendentes como entregues ao finalizar com código válido
+  await supabase
+    .from('delivery_stops')
+    .update({
+      status: 'entregue' as DbStopStatus,
+      delivered_at: completedAt,
+    })
+    .eq('delivery_id', orderId)
+    .neq('status', 'entregue');
+
+  const sourceWithStage = replaceOrAppendSourceTag(
     rawSource,
+    /\s*\[STG:[^\]]*\]/g,
+    '[STG:entregue]'
+  );
+  const sourceWithFin = replaceOrAppendSourceTag(
+    sourceWithStage,
     /\s*\[FIN:[^\]]*\]/g,
     '[FIN:liberado_split]'
   );
@@ -4441,11 +4932,19 @@ export async function completeDeliveryInSupabase(
   const stopsMap = await fetchStopsForDeliveries([
     (updatedDelivery as DbDeliveryRow).id,
   ]);
-  return normalizeOrderFromRows(
+  const normalized = normalizeOrderFromRows(
     updatedDelivery as DbDeliveryRow,
     stopsMap.get((updatedDelivery as DbDeliveryRow).id) || [],
     profileMap
   );
+  return {
+    ...normalized,
+    status: 'Entregue',
+    courierStage: 'entregue',
+    financialStatus: 'liberado_split',
+    paymentStatus: 'repassado',
+    completedAt: normalized.completedAt || completedAt,
+  };
 }
 
 /**
@@ -4788,7 +5287,10 @@ export async function saveMerchantStorefrontInSupabase(params: {
   const existingRaw = (
     existingRow as { company_legal_name?: string | null } | null
   )?.company_legal_name;
-  const { cleanLegalName } = decodeStorefrontMetaFromCompanyName(existingRaw);
+  const { cleanedRaw: existingWithoutPay, payMeta } =
+    extractPaymentMetaTag(existingRaw);
+  const { cleanLegalName } =
+    decodeStorefrontMetaFromCompanyName(existingWithoutPay);
 
   // Store metadata (name, description, address, coordinates) in profile metadata,
   // while products are persisted in public.products table.
@@ -4797,10 +5299,11 @@ export async function saveMerchantStorefrontInSupabase(params: {
     products: [],
   };
 
-  const encodedCompanyLegal = encodeStorefrontMetaInCompanyName(
+  const encodedStorefrontOnly = encodeStorefrontMetaInCompanyName(
     cleanLegalName,
     storefrontMetaOnly
   );
+  const encodedCompanyLegal = mergePaymentMetaTag(encodedStorefrontOnly, payMeta);
 
   const updateFields: Record<string, unknown> = {
     company_legal_name: encodedCompanyLegal,
@@ -4867,8 +5370,10 @@ export async function saveMerchantFleetVehiclesInSupabase(params: {
   const existingRaw = (
     existingRow as { company_legal_name?: string | null } | null
   )?.company_legal_name;
+  const { cleanedRaw: existingWithoutPay, payMeta } =
+    extractPaymentMetaTag(existingRaw);
   const { cleanLegalName, storefront } =
-    decodeStorefrontMetaFromCompanyName(existingRaw);
+    decodeStorefrontMetaFromCompanyName(existingWithoutPay);
 
   const nextMetaOnly: MerchantStorefrontConfig = {
     ...(storefront || { products: [] }),
@@ -4879,9 +5384,9 @@ export async function saveMerchantFleetVehiclesInSupabase(params: {
     })),
   };
 
-  const encodedCompanyLegal = encodeStorefrontMetaInCompanyName(
-    cleanLegalName,
-    nextMetaOnly
+  const encodedCompanyLegal = mergePaymentMetaTag(
+    encodeStorefrontMetaInCompanyName(cleanLegalName, nextMetaOnly),
+    payMeta
   );
 
   const { data, error } = await runProfileQuery((cols) =>

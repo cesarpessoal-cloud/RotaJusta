@@ -224,6 +224,15 @@ export function isOrderCompatibleWithVehicle(
   if (requestedVehicle && requestedVehicle !== vehicleType) {
     return false;
   }
+  if (vehicleType === 'Moto') {
+    if (
+      orderType === 'frete' ||
+      requestedVehicle === 'Carro Pequeno (Passeio)' ||
+      requestedVehicle === 'Utilitário / Picape / Van'
+    ) {
+      return false;
+    }
+  }
   if (orderType === 'frete') {
     return vehicleType === 'Utilitário / Picape / Van';
   }

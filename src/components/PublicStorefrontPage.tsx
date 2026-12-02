@@ -25,6 +25,7 @@ import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   authenticateOrRegisterStorefrontCustomerInSupabase,
   createDeliveryInSupabase,
+  fetchDeliveryByIdWithStops,
   fetchOnlineCourierCountsByVehicleInSupabase,
   fetchPublicMerchantStorefrontInSupabase,
   generateConfirmationCode4Digits,
@@ -62,7 +63,6 @@ import {
 } from '../utils/quickNotice';
 import {
   formatShortVehicleLabel,
-  formatStorefrontItemsSummaryText,
   resolveRecommendedVehicleForCart,
 } from '../utils/storefront';
 import { getTomorrowDateInputValue } from '../utils/schedule';
@@ -150,8 +150,7 @@ export function PublicStorefrontPage({
     useState(false);
   const [customerAuthError, setCustomerAuthError] = useState('');
   const [deliveryNote, setDeliveryNote] = useState('');
-  const [paymentMethod, setPaymentMethod] =
-    useState<PixPaymentMethod>('pix_direto');
+  const paymentMethod: PixPaymentMethod = 'pix_plataforma';
   const [destAddr, setDestAddr] = useState<StructuredAddressValue>(() => {
     if (currentUser?.address && currentUser.address.trim()) {
       return parseFullAddressLine(
@@ -207,6 +206,43 @@ export function PublicStorefrontPage({
   // Completed Storefront Order state (Pix QR Code + Tracking)
   const [createdOrder, setCreatedOrder] = useState<Order | null>(null);
   const [isConfirmingPixSent, setIsConfirmingPixSent] = useState(false);
+
+  useEffect(() => {
+    if (!createdOrder?.id || !isSupabaseConfigured) return;
+    const orderId = createdOrder.id;
+    const channel = supabase
+      .channel(`rotajusta-vitrine-order-${orderId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'deliveries',
+          filter: `id=eq.${orderId}`,
+        },
+        () => {
+          void fetchDeliveryByIdWithStops(orderId)
+            .then((fresh) => {
+              if (!fresh) return;
+              setCreatedOrder((prev) =>
+                prev
+                  ? {
+                      ...fresh,
+                      storefrontOrder: fresh.storefrontOrder || prev.storefrontOrder,
+                      merchantPhone: fresh.merchantPhone || prev.merchantPhone,
+                    }
+                  : fresh
+              );
+            })
+            .catch(() => {});
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [createdOrder?.id]);
 
   // Real-time online couriers availability by vehicle category
   const [onlineCounts, setOnlineCounts] = useState<OnlineCourierCountsByVehicle>(
@@ -785,11 +821,10 @@ export function PublicStorefrontPage({
       customerPhone: buyerPhone || undefined,
     };
 
-    const itemsText = formatStorefrontItemsSummaryText(storefrontOrder);
     const isScheduledWithStore =
       mustOfferScheduledFallback && deliveryArrangement === 'agendada_loja';
     const noteCombined = [
-      itemsText,
+      destAddr.complement.trim(),
       isScheduledWithStore ? 'Entrega agendada / Combinar com a loja' : '',
       deliveryNote.trim(),
     ]
@@ -804,6 +839,9 @@ export function PublicStorefrontPage({
       storeData.merchant.name;
 
     const tomorrowDate = getTomorrowDateInputValue();
+    const cleanBuyerCpf = onlyDigits(
+      customerCpf || verifiedCustomer.documentNumber || verifiedCustomer.document || ''
+    );
 
     const newOrder: Order = {
       id: newOrderId,
@@ -821,6 +859,9 @@ export function PublicStorefrontPage({
       merchantId: storeData.merchant.id,
       merchantName: displayStoreName,
       merchantPhone: storeData.merchant.phone,
+      buyerId: verifiedCustomer.id,
+      buyerCpf: cleanBuyerCpf || undefined,
+      buyerPhone: buyerPhone || undefined,
       pickupAddress: pickupLocation.address,
       pickupNeighborhood: pickupLocation.neighborhood,
       pickupLat: pickupLocation.lat,
@@ -1020,22 +1061,55 @@ export function PublicStorefrontPage({
               message: whatsappMsg,
             });
 
+            const isPaymentConfirmed =
+              createdOrder.financialStatus === 'retido_em_custodia' ||
+              createdOrder.financialStatus === 'liberado_split' ||
+              createdOrder.paymentStatus === 'pago_lojista' ||
+              createdOrder.paymentStatus === 'repassado';
+
             return (
               <section className="mx-auto max-w-3xl space-y-6">
-                <div className="rounded-xl border border-emerald-200 bg-white p-6 space-y-4">
+                <div
+                  className={`rounded-xl border-2 bg-white p-6 space-y-4 ${
+                    isPaymentConfirmed
+                      ? 'border-emerald-300'
+                      : 'border-amber-300'
+                  }`}
+                >
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-100 pb-4">
-                    <div className="space-y-1">
-                      <p className="text-xs font-semibold text-emerald-700">
-                        Solicitação de entrega criada automaticamente
-                      </p>
-                      <h1 className="font-display text-2xl font-bold text-zinc-950">
-                        Pedido {createdOrder.code} confirmado
+                    <div className="space-y-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider ${
+                          isPaymentConfirmed
+                            ? 'bg-emerald-100 text-emerald-900'
+                            : 'bg-amber-100 text-amber-900'
+                        }`}
+                      >
+                        {isPaymentConfirmed
+                          ? 'Custódia Confirmada · Entrega Liberada aos Entregadores'
+                          : 'Pagamento PIX Pendente'}
+                      </span>
+                      <h1
+                        className={`font-display text-xl sm:text-2xl font-bold ${
+                          isPaymentConfirmed
+                            ? 'text-emerald-950'
+                            : 'text-amber-900'
+                        }`}
+                      >
+                        {isPaymentConfirmed
+                          ? 'Pedido Confirmado — Pagamento em Custódia'
+                          : `Aguardando Pagamento PIX (${createdOrder.code})`}
                       </h1>
                       <p className="text-xs text-zinc-600">
                         {storeDisplayName} · Entrega para{' '}
                         {createdOrder.stops[0]?.address} (
                         {createdOrder.stops[0]?.neighborhood})
                       </p>
+                      {!isPaymentConfirmed && (
+                        <p className="text-xs font-medium text-amber-800">
+                          Efetue o PIX abaixo para liberar automaticamente o disparo da entrega aos entregadores e revelar o código de 4 dígitos.
+                        </p>
+                      )}
                       {isScheduledOrder && (
                         <p className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900 mt-1">
                           <CalendarClock className="h-3.5 w-3.5 text-amber-700 shrink-0" aria-hidden="true" />
@@ -1112,19 +1186,23 @@ export function PublicStorefrontPage({
                     confirmButtonLabel="Confirmar Pagamento Pix Enviado"
                   />
 
-                  {createdOrder.confirmationCode && (
-                    <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  {isPaymentConfirmed && createdOrder.confirmationCode ? (
+                    <div className="rounded-xl border-2 border-emerald-400 bg-emerald-50 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                       <div className="space-y-1">
-                        <p className="text-xs font-bold text-emerald-950">
-                          Código de Confirmação de Entrega (4 dígitos)
+                        <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-950">
+                          CÓDIGO DE CONFIRMAÇÃO DE ENTREGA: {createdOrder.confirmationCode}
                         </p>
                         <p className="text-xs text-emerald-900">
-                          Informe este código ao entregador apenas ao receber seu pedido para liberar o pagamento.
+                          Informe este código ao entregador somente no ato do recebimento para liberar o pagamento.
                         </p>
                       </div>
                       <span className="shrink-0 rounded-xl border-2 border-emerald-600 bg-white px-4 py-2 font-mono text-2xl font-black tracking-[0.28em] text-emerald-800 tabular-nums">
                         {createdOrder.confirmationCode}
                       </span>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950">
+                      O código de confirmação de 4 dígitos e a liberação automática da entrega serão exibidos aqui assim que o pagamento PIX for confirmado.
                     </div>
                   )}
 
@@ -1797,31 +1875,13 @@ export function PublicStorefrontPage({
 
                   <div>
                     <span className="block text-xs font-semibold text-zinc-700 mb-1.5">
-                      Forma de Pagamento Pix
+                      Meio de Pagamento Exclusivo
                     </span>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setPaymentMethod('pix_direto')}
-                        className={`rounded-lg border px-3 py-2 text-left text-xs font-semibold transition-colors ${
-                          paymentMethod === 'pix_direto'
-                            ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
-                            : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
-                        }`}
-                      >
-                        Pix Direto à Loja
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPaymentMethod('pix_plataforma')}
-                        className={`rounded-lg border px-3 py-2 text-left text-xs font-semibold transition-colors ${
-                          paymentMethod === 'pix_plataforma'
-                            ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
-                            : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
-                        }`}
-                      >
-                        Pix Plataforma RotaJusta
-                      </button>
+                    <div className="rounded-lg border border-emerald-600 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-950 space-y-0.5">
+                      <p className="font-bold">Pix Plataforma RotaJusta</p>
+                      <p className="text-[11px] text-emerald-800">
+                        Pagamento protegido em custódia com Split automático após confirmação da entrega.
+                      </p>
                     </div>
                   </div>
 

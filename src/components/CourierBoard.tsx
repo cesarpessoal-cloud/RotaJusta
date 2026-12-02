@@ -28,7 +28,6 @@ import {
   Trash2,
   Truck,
   User,
-  UserCheck,
   Volume2,
   Wallet,
   X,
@@ -54,7 +53,6 @@ import {
 } from '../utils/courierIdentity';
 import { getFipeGroupForVehicleType } from '../utils/fipeApi';
 import { formatCpfOrCnpj } from '../utils/documentValidation';
-import { compressImageToJpeg } from '../utils/imageCompression';
 import { uploadImageToSupabaseStorage } from '../lib/supabaseStorage';
 import {
   formatPaymentMethodLabel,
@@ -80,7 +78,6 @@ import {
   getOrderShortSummary,
   isOrderAssignedActive,
   isOrderFinished,
-  QUICK_NOTICE_META,
 } from '../utils/quickNotice';
 import { formatPickupScheduleLabel } from '../utils/schedule';
 import {
@@ -127,7 +124,11 @@ interface CourierBoardProps {
     stopSequence?: number
   ) => Promise<void>;
   onConfirmOrderCollected?: (orderId: string) => Promise<void>;
-  onConfirmStop: (
+  onMarkArrivedAtDelivery?: (
+    orderId: string,
+    stopSequence?: number
+  ) => Promise<void>;
+  onConfirmStop?: (
     orderId: string,
     stopId: string,
     receiverName: string,
@@ -163,7 +164,7 @@ export function CourierBoard({
   onAcceptOrder,
   onSendQuickNotice,
   onConfirmOrderCollected,
-  onConfirmStop,
+  onMarkArrivedAtDelivery,
   onCompleteOrder,
   onUpdateBikeRadius,
   onToggleOnlineStatus,
@@ -191,16 +192,18 @@ export function CourierBoard({
     Record<string, boolean>
   >({});
 
-  const [confirmingStopId, setConfirmingStopId] = useState<string | null>(null);
-  const [receiverInputs, setReceiverInputs] = useState<Record<string, string>>({});
-  const [photoInputs, setPhotoInputs] = useState<Record<string, string>>({});
-  const [compressingStopId, setCompressingStopId] = useState<string | null>(null);
-  const [stopErrors, setStopErrors] = useState<Record<string, string>>({});
+  const [arrivingOrderId, setArrivingOrderId] = useState<string | null>(null);
+  const [inlineCodeByOrder, setInlineCodeByOrder] = useState<
+    Record<string, string>
+  >({});
+  const [inlineCodeErrorByOrder, setInlineCodeErrorByOrder] = useState<
+    Record<string, string | null>
+  >({});
+  const [completingOrderId, setCompletingOrderId] = useState<string | null>(null);
   const [previewMapOrderId, setPreviewMapOrderId] = useState<string | null>(null);
   const [gpsStageByOrder, setGpsStageByOrder] = useState<
     Record<string, 'pickup' | 'delivery'>
   >({});
-  const [sendingNoticeKey, setSendingNoticeKey] = useState<string | null>(null);
   const [isTogglingOnline, setIsTogglingOnline] = useState(false);
   const [isTestingSound, setIsTestingSound] = useState(false);
   const [isRefreshingOffers, setIsRefreshingOffers] = useState(false);
@@ -323,26 +326,19 @@ export function CourierBoard({
 
   const compatibleAvailableOrders = useMemo(() => {
     if (!activeCourier || !activeCourier.isOnline) return [];
-    const unassigned = allWaitingOrders.filter((o) =>
+    const ready = allWaitingOrders.filter((o) =>
       isOrderReadyForCourierOffer(o)
     );
-    return [...unassigned].sort((a, b) => {
-      const aCompat = isOrderCompatibleWithVehicle(
-        a.type,
+    const compatible = ready.filter((o) =>
+      isOrderCompatibleWithVehicle(
+        o.type,
         activeCourier.vehicleType,
-        a.distanceKm,
+        o.distanceKm,
         activeCourier.bikeMaxRadiusKm,
-        a.requestedVehicle
-      );
-      const bCompat = isOrderCompatibleWithVehicle(
-        b.type,
-        activeCourier.vehicleType,
-        b.distanceKm,
-        activeCourier.bikeMaxRadiusKm,
-        b.requestedVehicle
-      );
-      if (aCompat && !bCompat) return -1;
-      if (!aCompat && bCompat) return 1;
+        o.requestedVehicle
+      )
+    );
+    return [...compatible].sort((a, b) => {
       if (activeCourier.vehicleType === 'Utilitário / Picape / Van') {
         if (a.type === 'frete' && b.type !== 'frete') return -1;
         if (a.type !== 'frete' && b.type === 'frete') return 1;
@@ -351,8 +347,42 @@ export function CourierBoard({
     });
   }, [allWaitingOrders, activeCourier]);
 
-  const exceededBikeRadiusCount = 0;
-  const hiddenIncompatibleCount = 0;
+  const { exceededBikeRadiusCount, hiddenIncompatibleCount } = useMemo(() => {
+    if (!activeCourier || !activeCourier.isOnline) {
+      return { exceededBikeRadiusCount: 0, hiddenIncompatibleCount: 0 };
+    }
+    const ready = allWaitingOrders.filter((o) =>
+      isOrderReadyForCourierOffer(o)
+    );
+    let bikeBlocked = 0;
+    let totalBlocked = 0;
+    for (const o of ready) {
+      const ok = isOrderCompatibleWithVehicle(
+        o.type,
+        activeCourier.vehicleType,
+        o.distanceKm,
+        activeCourier.bikeMaxRadiusKm,
+        o.requestedVehicle
+      );
+      if (!ok) {
+        totalBlocked++;
+        if (
+          isBike &&
+          effectiveBikeRadius !== null &&
+          o.type === 'rapida' &&
+          (!o.requestedVehicle || o.requestedVehicle === 'Bike') &&
+          o.distanceKm !== undefined &&
+          o.distanceKm > effectiveBikeRadius
+        ) {
+          bikeBlocked++;
+        }
+      }
+    }
+    return {
+      exceededBikeRadiusCount: bikeBlocked,
+      hiddenIncompatibleCount: totalBlocked,
+    };
+  }, [allWaitingOrders, activeCourier, isBike, effectiveBikeRadius]);
 
   const myActiveOrders = useMemo(() => {
     if (!activeCourier) return [];
@@ -475,82 +505,57 @@ export function CourierBoard({
     return myCompletedOrders;
   }, [myCompletedOrders, pixFilter]);
 
-  const handleOpenConfirmForm = (stopId: string) => {
-    setConfirmingStopId(stopId);
-    setStopErrors((prev) => {
-      const copy = { ...prev };
-      delete copy[stopId];
-      return copy;
-    });
-  };
-
-  const handlePhotoSelected = async (
-    stopId: string,
-    file: File | undefined
+  const handleMarkArrivedClick = async (
+    orderId: string,
+    stopSequence?: number
   ) => {
-    if (!file) return;
-    setCompressingStopId(stopId);
-    setStopErrors((prev) => {
-      const copy = { ...prev };
-      delete copy[stopId];
-      return copy;
-    });
-
+    setArrivingOrderId(orderId);
     try {
-      const compressedDataUrl = await compressImageToJpeg(file, 600, 0.72);
-      setPhotoInputs((prev) => ({
-        ...prev,
-        [stopId]: compressedDataUrl,
-      }));
-    } catch (err) {
-      setStopErrors((prev) => ({
-        ...prev,
-        [stopId]:
-          err instanceof Error
-            ? err.message
-            : 'Erro ao processar a foto do comprovante.',
-      }));
+      if (onMarkArrivedAtDelivery) {
+        await onMarkArrivedAtDelivery(orderId, stopSequence);
+      } else if (onSendQuickNotice) {
+        await onSendQuickNotice(orderId, 'chegou_entrega', stopSequence);
+      }
     } finally {
-      setCompressingStopId(null);
+      setArrivingOrderId(null);
     }
   };
 
-  const handleRemovePhoto = (stopId: string) => {
-    setPhotoInputs((prev) => {
-      const copy = { ...prev };
-      delete copy[stopId];
-      return copy;
-    });
-  };
-
-  const handleStopConfirmSubmit = async (orderId: string, stopId: string) => {
-    const name = (receiverInputs[stopId] || '').trim();
-    if (!name) {
-      setStopErrors((prev) => ({
+  const handleInlineCompleteSubmit = async (orderId: string) => {
+    const digits = (inlineCodeByOrder[orderId] || '')
+      .replace(/\D/g, '')
+      .slice(0, 4);
+    if (!/^\d{4}$/.test(digits)) {
+      setInlineCodeErrorByOrder((prev) => ({
         ...prev,
-        [stopId]: 'Informe o nome de quem recebeu (ex: Marcos / Portaria).',
+        [orderId]:
+          'Digite o código de 4 dígitos informado pelo cliente no recebimento.',
       }));
       return;
     }
-
-    const photo = photoInputs[stopId];
-    setStopErrors((prev) => {
-      const copy = { ...prev };
-      delete copy[stopId];
-      return copy;
-    });
-    await onConfirmStop(orderId, stopId, name, photo);
-    setConfirmingStopId(null);
-    setReceiverInputs((prev) => {
-      const copy = { ...prev };
-      delete copy[stopId];
-      return copy;
-    });
-    setPhotoInputs((prev) => {
-      const copy = { ...prev };
-      delete copy[stopId];
-      return copy;
-    });
+    setInlineCodeErrorByOrder((prev) => ({
+      ...prev,
+      [orderId]: null,
+    }));
+    setCompletingOrderId(orderId);
+    try {
+      await onCompleteOrder(orderId, digits);
+      setInlineCodeByOrder((prev) => {
+        const copy = { ...prev };
+        delete copy[orderId];
+        return copy;
+      });
+    } catch (err) {
+      setInlineCodeErrorByOrder((prev) => ({
+        ...prev,
+        [orderId]:
+          err instanceof Error
+            ? err.message
+            : 'Código de confirmação incorreto. Confira com o cliente e tente novamente.',
+      }));
+    } finally {
+      setCompletingOrderId(null);
+    }
   };
 
   const handleSavePixKey = async (e: React.FormEvent) => {
@@ -943,11 +948,18 @@ export function CourierBoard({
                       const deliveredCount = order.stops.filter(
                         (s) => s.delivered
                       ).length;
-                      const allStopsDelivered =
-                        order.stops.length > 0 &&
-                        deliveredCount === order.stops.length;
-                      const isCollected = order.status === 'Coletado / Retirado';
+                      const isCollected =
+                        order.status === 'Coletado / Retirado' ||
+                        order.courierStage === 'em_rota' ||
+                        order.courierStage === 'chegou_no_local' ||
+                        Boolean(order.collectedAt);
+                      const hasArrivedAtDelivery =
+                        order.courierStage === 'chegou_no_local' ||
+                        Boolean(order.arrivedAtDeliveryAt) ||
+                        order.courierQuickNotice?.type === 'chegou_entrega';
                       const isCollecting = collectingOrderId === order.id;
+                      const isArriving = arrivingOrderId === order.id;
+                      const isCompleting = completingOrderId === order.id;
                       const isDetailsExpanded = Boolean(
                         expandedActiveOrderIds[order.id]
                       );
@@ -991,13 +1003,15 @@ export function CourierBoard({
                           ? order.pickupAddress
                           : null);
                       const deliveryContactPhone =
+                        order.buyerPhone ||
                         (nextPendingStop &&
                         extractBrPhoneDigits(nextPendingStop.recipientNote)
                           ? nextPendingStop.recipientNote
                           : nextPendingStop &&
                             extractBrPhoneDigits(nextPendingStop.expectedRecipient)
                           ? nextPendingStop.expectedRecipient
-                          : null) || order.merchantPhone;
+                          : null) ||
+                        order.merchantPhone;
 
                       const activeNotice = order.courierQuickNotice;
                       const trackingUrl = buildTrackingUrl(order.code);
@@ -1020,42 +1034,37 @@ export function CourierBoard({
                         message: whatsappMessage,
                       });
 
-                      const triggerQuickNotice = async (
-                        noticeType: CourierQuickNoticeType
-                      ) => {
-                        if (!onSendQuickNotice) return;
-                        const key = `${order.id}:${noticeType}`;
-                        setSendingNoticeKey(key);
-                        try {
-                          await onSendQuickNotice(
-                            order.id,
-                            noticeType,
-                            gpsStage === 'delivery'
-                              ? nextPendingStop?.sequence
-                              : undefined
-                          );
-                        } finally {
-                          setSendingNoticeKey(null);
-                        }
-                      };
-
                       const customerOrRecipient =
                         order.storefrontOrder?.customerName ||
                         nextPendingStop?.expectedRecipient ||
                         order.destinationNeighborhood;
+                      const inlineCodeValue = inlineCodeByOrder[order.id] || '';
+                      const inlineCodeError = inlineCodeErrorByOrder[order.id];
 
                       return (
                         <div
                           key={order.id}
                           className="rounded-2xl border-2 border-emerald-500/70 bg-white p-4 sm:p-5 space-y-4 shadow-xs"
                         >
-                          {/* Clean Primary Card Top: Code/Client · Status Badge · Short Summary · Primary Action */}
+                          {/* Top Highlight Banner: Order Number for Counter Pickup */}
+                          <div className="rounded-xl border-2 border-amber-400 bg-amber-50 px-4 py-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              <span className="text-[11px] font-extrabold uppercase tracking-wider text-amber-950">
+                                NÚMERO DO PEDIDO PARA RETIRADA NO BALCÃO:
+                              </span>
+                              <span className="rounded-lg bg-zinc-950 px-3 py-1 font-mono text-base font-black tracking-wider text-amber-400 shadow-2xs">
+                                {order.code}
+                              </span>
+                            </div>
+                            <span className="text-xs font-semibold text-amber-900">
+                              {order.merchantName}
+                            </span>
+                          </div>
+
+                          {/* Primary Card Summary */}
                           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                             <div className="space-y-1.5 min-w-0">
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-mono text-sm font-black text-zinc-950">
-                                  {order.code}
-                                </span>
                                 <span className="text-sm font-bold text-zinc-900">
                                   {order.merchantName} → {customerOrRecipient}
                                 </span>
@@ -1077,11 +1086,16 @@ export function CourierBoard({
 
                               {!isCollected ? (
                                 <p className="text-xs font-medium text-zinc-700">
-                                  Coleta: <strong>{order.pickupAddress}</strong> ({order.pickupNeighborhood})
+                                  Coleta na Loja:{' '}
+                                  <strong>{order.pickupAddress}</strong> (
+                                  {order.pickupNeighborhood})
                                 </p>
-                              ) : nextPendingStop && !allStopsDelivered ? (
+                              ) : nextPendingStop ? (
                                 <p className="text-xs font-medium text-zinc-700">
-                                  Entregar em: <strong>{nextPendingStop.address}</strong> ({nextPendingStop.neighborhood})
+                                  Entregar para{' '}
+                                  <strong>{customerOrRecipient}</strong> em:{' '}
+                                  <strong>{nextPendingStop.address}</strong> (
+                                  {nextPendingStop.neighborhood})
                                 </p>
                               ) : null}
                             </div>
@@ -1097,35 +1111,45 @@ export function CourierBoard({
                                 }
                                 className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 whitespace-nowrap"
                               >
-                                <MapIcon className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                                <MapIcon
+                                  className="h-3.5 w-3.5 text-emerald-600"
+                                  aria-hidden="true"
+                                />
                                 <span>
                                   {isDetailsExpanded
                                     ? 'Ocultar Mapa/Detalhes'
-                                    : 'Mapa, GPS e Código'}
+                                    : 'Mapa, GPS e Detalhes'}
                                 </span>
                                 {isDetailsExpanded ? (
-                                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <ChevronUp
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
                                 ) : (
-                                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <ChevronDown
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
                                 )}
                               </button>
                             </div>
                           </div>
 
-                          {/* Primary Next Action Bar */}
+                          {/* 4-Step Direct Sequential Action Bar */}
                           {!isCollected ? (
-                            <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-3">
-                              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                                <div className="space-y-0.5">
-                                  <p className="text-xs font-bold text-indigo-950">
-                                    Etapa de Coleta · Código no balcão:{' '}
-                                    <span className="font-mono">{order.code}</span>
-                                  </p>
-                                  <p className="text-[11px] text-indigo-800">
-                                    Avise sua chegada ou confirme assim que retirar o pedido.
-                                  </p>
-                                </div>
+                            <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-3">
+                              <div className="space-y-0.5">
+                                <p className="text-xs font-bold text-indigo-950">
+                                  Etapa 2 de 4 · Deslocamento para Coleta na Loja
+                                </p>
+                                <p className="text-[11px] text-indigo-800">
+                                  Informe o código{' '}
+                                  <strong className="font-mono">{order.code}</strong>{' '}
+                                  no balcão e clique abaixo ao retirar o pedido para iniciar a rota de entrega.
+                                </p>
+                              </div>
 
+                              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                                 {onConfirmOrderCollected && (
                                   <button
                                     type="button"
@@ -1133,7 +1157,7 @@ export function CourierBoard({
                                     onClick={() =>
                                       void handleConfirmCollectedClick(order.id)
                                     }
-                                    className="min-h-[48px] w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+                                    className="min-h-[48px] flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
                                   >
                                     <PackageCheck
                                       className="h-4 w-4 shrink-0"
@@ -1141,143 +1165,63 @@ export function CourierBoard({
                                     />
                                     <span>
                                       {isCollecting
-                                        ? 'Confirmando coleta...'
-                                        : 'Pedido coletado / retirado'}
+                                        ? 'Confirmando retirada...'
+                                        : 'Cheguei na Loja / Confirmar Retirada'}
                                     </span>
                                   </button>
                                 )}
-                              </div>
-
-                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                                <button
-                                  type="button"
-                                  disabled={
-                                    sendingNoticeKey ===
-                                    `${order.id}:chegando_coleta`
-                                  }
-                                  onClick={() =>
-                                    void triggerQuickNotice('chegando_coleta')
-                                  }
-                                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-600 bg-blue-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
-                                >
-                                  <BellRing className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                  <span>
-                                    {sendingNoticeKey ===
-                                    `${order.id}:chegando_coleta`
-                                      ? 'Enviando...'
-                                      : QUICK_NOTICE_META.chegando_coleta
-                                          .courierButtonLabel}
-                                  </span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  disabled={
-                                    sendingNoticeKey ===
-                                    `${order.id}:chegou_coleta`
-                                  }
-                                  onClick={() =>
-                                    void triggerQuickNotice('chegou_coleta')
-                                  }
-                                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-500 bg-amber-500 px-3 py-2 text-xs font-bold text-zinc-950 transition-colors hover:bg-amber-600 hover:text-white disabled:opacity-60"
-                                >
-                                  <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                  <span>
-                                    {sendingNoticeKey ===
-                                    `${order.id}:chegou_coleta`
-                                      ? 'Enviando...'
-                                      : QUICK_NOTICE_META.chegou_coleta
-                                          .courierButtonLabel}
-                                  </span>
-                                </button>
 
                                 <a
                                   href={whatsappHref}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-600 bg-green-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-green-700"
+                                  className="min-h-[48px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-600 bg-green-600 px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-green-700 whitespace-nowrap"
                                 >
-                                  <MessageCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <MessageCircle
+                                    className="h-4 w-4 shrink-0"
+                                    aria-hidden="true"
+                                  />
                                   <span>WhatsApp (Lojista)</span>
                                 </a>
                               </div>
                             </div>
-                          ) : !allStopsDelivered && nextPendingStop ? (
-                            <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 space-y-3">
-                              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                                <div className="space-y-0.5">
-                                  <p className="text-xs font-bold text-emerald-950">
-                                    Pedido retirado
-                                    {order.collectedAt
-                                      ? ` às ${formatShortTimeBR(order.collectedAt)}`
-                                      : ''}{' '}
-                                    · Próxima entrega:{' '}
-                                    {order.stops.length > 1
-                                      ? `Parada #${nextPendingStop.sequence}`
-                                      : nextPendingStop.neighborhood}
-                                  </p>
+                          ) : !hasArrivedAtDelivery ? (
+                            <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
+                              <div className="space-y-0.5">
+                                <p className="text-xs font-bold text-emerald-950">
+                                  Etapa 3 de 4 · Em Rota de Entrega rumo ao Comprador
+                                  {order.collectedAt
+                                    ? ` (Retirado às ${formatShortTimeBR(order.collectedAt)})`
+                                    : ''}
+                                </p>
+                                {nextPendingStop && (
                                   <p className="text-[11px] text-emerald-900">
-                                    {nextPendingStop.address}
-                                    {nextPendingStop.expectedRecipient
-                                      ? ` · Recebedor: ${nextPendingStop.expectedRecipient}`
-                                      : ''}
+                                    Destino: <strong>{nextPendingStop.address}</strong> (
+                                    {nextPendingStop.neighborhood})
                                   </p>
-                                </div>
-
-                                {confirmingStopId !== nextPendingStop.id && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleOpenConfirmForm(nextPendingStop.id)
-                                    }
-                                    className="min-h-[48px] w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-emerald-700 whitespace-nowrap shrink-0"
-                                  >
-                                    <UserCheck className="h-4 w-4" aria-hidden="true" />
-                                    <span>Confirmar Entrega + Foto</span>
-                                  </button>
                                 )}
                               </div>
 
-                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                                 <button
                                   type="button"
-                                  disabled={
-                                    sendingNoticeKey ===
-                                    `${order.id}:chegando_entrega`
-                                  }
+                                  disabled={isArriving}
                                   onClick={() =>
-                                    void triggerQuickNotice('chegando_entrega')
+                                    void handleMarkArrivedClick(
+                                      order.id,
+                                      nextPendingStop?.sequence
+                                    )
                                   }
-                                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-blue-600 bg-blue-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
+                                  className="min-h-[48px] flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
                                 >
-                                  <BellRing className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <MapPin
+                                    className="h-4 w-4 shrink-0"
+                                    aria-hidden="true"
+                                  />
                                   <span>
-                                    {sendingNoticeKey ===
-                                    `${order.id}:chegando_entrega`
-                                      ? 'Enviando...'
-                                      : QUICK_NOTICE_META.chegando_entrega
-                                          .courierButtonLabel}
-                                  </span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  disabled={
-                                    sendingNoticeKey ===
-                                    `${order.id}:chegou_entrega`
-                                  }
-                                  onClick={() =>
-                                    void triggerQuickNotice('chegou_entrega')
-                                  }
-                                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-600 bg-emerald-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60"
-                                >
-                                  <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                                  <span>
-                                    {sendingNoticeKey ===
-                                    `${order.id}:chegou_entrega`
-                                      ? 'Enviando...'
-                                      : QUICK_NOTICE_META.chegou_entrega
-                                          .courierButtonLabel}
+                                    {isArriving
+                                      ? 'Notificando comprador...'
+                                      : 'Cheguei no Local de Entrega'}
                                   </span>
                                 </button>
 
@@ -1285,164 +1229,93 @@ export function CourierBoard({
                                   href={whatsappHref}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-600 bg-green-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-green-700"
+                                  className="min-h-[48px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-green-600 bg-green-600 px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-green-700 whitespace-nowrap"
                                 >
-                                  <MessageCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <MessageCircle
+                                    className="h-4 w-4 shrink-0"
+                                    aria-hidden="true"
+                                  />
                                   <span>WhatsApp (Destinatário)</span>
                                 </a>
                               </div>
-
-                              {/* Inline Stop Proof Confirmation Form */}
-                              {confirmingStopId === nextPendingStop.id && (
-                                <div className="rounded-xl border border-emerald-300 bg-white p-3.5 space-y-3">
-                                  <div>
-                                    <label
-                                      htmlFor={`receiver-input-${nextPendingStop.id}`}
-                                      className="block text-xs font-semibold text-zinc-800 mb-1.5"
-                                    >
-                                      Quem recebeu esta entrega?
-                                    </label>
-                                    <input
-                                      id={`receiver-input-${nextPendingStop.id}`}
-                                      type="text"
-                                      autoFocus
-                                      value={receiverInputs[nextPendingStop.id] || ''}
-                                      onChange={(e) =>
-                                        setReceiverInputs((prev) => ({
-                                          ...prev,
-                                          [nextPendingStop.id]: e.target.value,
-                                        }))
-                                      }
-                                      placeholder="Ex: Marcos / Portaria"
-                                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
-                                    />
-                                    {nextPendingStop.expectedRecipient && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setReceiverInputs((prev) => ({
-                                            ...prev,
-                                            [nextPendingStop.id]:
-                                              nextPendingStop.expectedRecipient || '',
-                                          }))
-                                        }
-                                        className="mt-1.5 text-xs font-medium text-emerald-700 hover:underline"
-                                      >
-                                        Usar recebedor previsto:{' '}
-                                        {nextPendingStop.expectedRecipient}
-                                      </button>
-                                    )}
-                                  </div>
-
-                                  <div className="space-y-2 border-t border-zinc-100 pt-2.5">
-                                    <span className="block text-xs font-semibold text-zinc-800">
-                                      Foto do Comprovante (câmera ou arquivo)
-                                    </span>
-
-                                    <div className="flex flex-wrap items-center gap-3">
-                                      <label
-                                        htmlFor={`photo-input-${nextPendingStop.id}`}
-                                        className="min-h-[44px] inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-zinc-300 bg-zinc-50 px-3.5 py-2 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-100"
-                                      >
-                                        <Camera
-                                          className="h-4 w-4 text-emerald-600"
-                                          aria-hidden="true"
-                                        />
-                                        <span>
-                                          {compressingStopId === nextPendingStop.id
-                                            ? 'Comprimindo foto...'
-                                            : photoInputs[nextPendingStop.id]
-                                            ? 'Trocar Foto'
-                                            : 'Tirar ou Anexar Foto'}
-                                        </span>
-                                        <input
-                                          id={`photo-input-${nextPendingStop.id}`}
-                                          type="file"
-                                          accept="image/*"
-                                          capture="environment"
-                                          className="sr-only"
-                                          onChange={(e) => {
-                                            const file = e.target.files?.[0];
-                                            void handlePhotoSelected(
-                                              nextPendingStop.id,
-                                              file
-                                            );
-                                            e.target.value = '';
-                                          }}
-                                        />
-                                      </label>
-
-                                      {photoInputs[nextPendingStop.id] && (
-                                        <div className="flex items-center gap-2">
-                                          <img
-                                            src={photoInputs[nextPendingStop.id]}
-                                            alt="Prévia do comprovante"
-                                            className="h-12 w-16 rounded-md border border-zinc-300 object-cover"
-                                          />
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              handleRemovePhoto(nextPendingStop.id)
-                                            }
-                                            className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-red-600 hover:bg-red-50"
-                                          >
-                                            <Trash2
-                                              className="h-3.5 w-3.5"
-                                              aria-hidden="true"
-                                            />
-                                            <span>Remover</span>
-                                          </button>
-                                        </div>
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  {stopErrors[nextPendingStop.id] && (
-                                    <p className="text-xs text-red-600 font-medium">
-                                      {stopErrors[nextPendingStop.id]}
-                                    </p>
-                                  )}
-
-                                  <div className="flex items-center gap-2 pt-1">
-                                    <button
-                                      type="button"
-                                      disabled={
-                                        compressingStopId === nextPendingStop.id
-                                      }
-                                      onClick={() =>
-                                        void handleStopConfirmSubmit(
-                                          order.id,
-                                          nextPendingStop.id
-                                        )
-                                      }
-                                      className="min-h-[44px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap"
-                                    >
-                                      Salvar Confirmação
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmingStopId(null)}
-                                      className="min-h-[44px] rounded-xl border border-zinc-200 bg-white px-4 py-2 text-xs font-medium text-zinc-600 hover:bg-zinc-50 whitespace-nowrap"
-                                    >
-                                      Cancelar
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
                             </div>
                           ) : (
-                            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-emerald-300 bg-emerald-50 p-3.5">
-                              <p className="text-xs font-semibold text-emerald-900">
-                                Todas as {order.stops.length} paradas concluídas! Solicite o código de 4 dígitos ao cliente e clique em Finalizar Entrega para liberar o pagamento.
+                            <div className="rounded-xl border-2 border-emerald-400 bg-emerald-50/70 p-4 space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <label
+                                  htmlFor={`inline-code-${order.id}`}
+                                  className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-950"
+                                >
+                                  <KeyRound
+                                    className="h-4 w-4 text-emerald-700"
+                                    aria-hidden="true"
+                                  />
+                                  <span>
+                                    Etapa 4 de 4 · Código de Confirmação do Cliente (4 dígitos) *
+                                  </span>
+                                </label>
+                                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800">
+                                  <Lock className="h-3 w-3" aria-hidden="true" />
+                                  <span>Validação obrigatória</span>
+                                </span>
+                              </div>
+
+                              <p className="text-xs text-zinc-700">
+                                Solicite ao cliente o código de 4 dígitos exibido em &ldquo;Minhas Compras&rdquo; ou no Rastreamento e valide abaixo para concluir a entrega e liberar o split.
                               </p>
-                              <button
-                                type="button"
-                                onClick={() => setSettlementModalOrderId(order.id)}
-                                className="min-h-[48px] w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-700 whitespace-nowrap shrink-0"
-                              >
-                                <Flag className="h-4 w-4" aria-hidden="true" />
-                                <span>Finalizar Entrega</span>
-                              </button>
+
+                              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+                                <input
+                                  id={`inline-code-${order.id}`}
+                                  type="text"
+                                  inputMode="numeric"
+                                  autoComplete="one-time-code"
+                                  maxLength={4}
+                                  value={inlineCodeValue}
+                                  onChange={(e) => {
+                                    const clean = e.target.value
+                                      .replace(/\D/g, '')
+                                      .slice(0, 4);
+                                    setInlineCodeByOrder((prev) => ({
+                                      ...prev,
+                                      [order.id]: clean,
+                                    }));
+                                    if (inlineCodeError) {
+                                      setInlineCodeErrorByOrder((prev) => ({
+                                        ...prev,
+                                        [order.id]: null,
+                                      }));
+                                    }
+                                  }}
+                                  placeholder="0000"
+                                  className="w-full sm:w-44 rounded-xl border-2 border-emerald-500 bg-white px-4 py-2.5 text-center font-mono text-2xl font-black tracking-[0.35em] text-zinc-950 placeholder:text-zinc-300 focus:border-emerald-700 focus:outline-none tabular-nums"
+                                />
+
+                                <button
+                                  type="button"
+                                  disabled={isCompleting}
+                                  onClick={() =>
+                                    void handleInlineCompleteSubmit(order.id)
+                                  }
+                                  className="min-h-[48px] flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
+                                >
+                                  <Flag className="h-4 w-4" aria-hidden="true" />
+                                  <span>
+                                    {isCompleting
+                                      ? 'Validando e finalizando...'
+                                      : 'Finalizar Entrega'}
+                                  </span>
+                                </button>
+                              </div>
+
+                              {inlineCodeError && (
+                                <p
+                                  role="alert"
+                                  className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700"
+                                >
+                                  {inlineCodeError}
+                                </p>
+                              )}
                             </div>
                           )}
 
@@ -1663,9 +1536,13 @@ export function CourierBoard({
                     Ofertas Disponíveis em Tempo Real
                   </h2>
                   <p className="text-xs text-zinc-500">
-                    Exibindo todas as corridas com status disponível (sem motorista atribuído), sem restrição de cidade ou raio em modo de teste.
+                    Exibindo apenas ofertas disponíveis e compatíveis com{' '}
+                    <strong className="text-zinc-700">
+                      {formatVehicleModalDisplayName(activeCourier.vehicleType)}
+                    </strong>
+                    .
                     {hiddenIncompatibleCount > 0
-                      ? ` · ${hiddenIncompatibleCount} oculta(s)`
+                      ? ` · ${hiddenIncompatibleCount} incompatível(is) bloqueada(s)`
                       : ''}
                   </p>
                 </div>

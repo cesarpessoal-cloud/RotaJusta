@@ -24,6 +24,7 @@ import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   authenticateOrRegisterStorefrontCustomerInSupabase,
   createDeliveryInSupabase,
+  fetchDeliveryByIdWithStops,
   fetchOnlineCourierCountsByVehicleInSupabase,
   fetchPublicLandingCatalogInSupabase,
   generateConfirmationCode4Digits,
@@ -52,7 +53,6 @@ import { calculatePricing, formatBRL } from '../utils/pricing';
 import { getTomorrowDateInputValue } from '../utils/schedule';
 import {
   formatShortVehicleLabel,
-  formatStorefrontItemsSummaryText,
   resolveRecommendedVehicleForCart,
 } from '../utils/storefront';
 import {
@@ -85,6 +85,7 @@ interface EcommerceCatalogPageProps {
   currentUser?: Profile | null;
   onCustomerAuthenticated?: (profile: Profile) => void;
   onOpenMyPurchases?: () => void;
+  onOrderCreated?: (order: Order) => void;
   onBackToLanding: () => void;
   onOpenLogin: () => void;
   onOpenRegister: (presetChoice: RegProfileChoice) => void;
@@ -98,6 +99,7 @@ export function EcommerceCatalogPage({
   currentUser = null,
   onCustomerAuthenticated,
   onOpenMyPurchases,
+  onOrderCreated,
   onBackToLanding,
   onOpenLogin,
   onOpenRegister,
@@ -168,8 +170,7 @@ export function EcommerceCatalogPage({
     useState(false);
   const [customerAuthError, setCustomerAuthError] = useState('');
   const [deliveryNote, setDeliveryNote] = useState('');
-  const [paymentMethod, setPaymentMethod] =
-    useState<PixPaymentMethod>('pix_direto');
+  const paymentMethod: PixPaymentMethod = 'pix_plataforma';
   const [destAddr, setDestAddr] = useState<StructuredAddressValue>(() => {
     if (currentUser?.address && currentUser.address.trim()) {
       return parseFullAddressLine(
@@ -198,6 +199,42 @@ export function EcommerceCatalogPage({
   const [createdOrderStore, setCreatedOrderStore] =
     useState<PublicActiveStorefrontListing | null>(null);
   const [isConfirmingPix, setIsConfirmingPix] = useState(false);
+
+  useEffect(() => {
+    if (!createdOrder?.id || !isSupabaseConfigured) return;
+    const orderId = createdOrder.id;
+    const channel = supabase
+      .channel(`rotajusta-catalog-order-${orderId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'deliveries',
+          filter: `id=eq.${orderId}`,
+        },
+        () => {
+          void fetchDeliveryByIdWithStops(orderId)
+            .then((fresh) => {
+              if (!fresh) return;
+              setCreatedOrder((prev) =>
+                prev
+                  ? {
+                      ...fresh,
+                      storefrontOrder: fresh.storefrontOrder || prev.storefrontOrder,
+                    }
+                  : fresh
+              );
+            })
+            .catch(() => {});
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [createdOrder?.id]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -825,11 +862,10 @@ export function EcommerceCatalogPage({
       customerPhone: buyerPhone || undefined,
     };
 
-    const itemsText = formatStorefrontItemsSummaryText(storefrontOrder);
     const isScheduledWithStore =
       mustOfferScheduledFallback && deliveryArrangement === 'agendada_loja';
     const noteCombined = [
-      itemsText,
+      destAddr.complement.trim(),
       isScheduledWithStore ? 'Entrega agendada / Combinar com a loja' : '',
       deliveryNote.trim(),
     ]
@@ -839,6 +875,9 @@ export function EcommerceCatalogPage({
     const newOrderId = crypto.randomUUID();
     const stopId = crypto.randomUUID();
     const tomorrowDate = getTomorrowDateInputValue();
+    const cleanBuyerCpf = onlyDigits(
+      customerCpf || verifiedCustomer.documentNumber || verifiedCustomer.document || ''
+    );
 
     const newOrder: Order = {
       id: newOrderId,
@@ -855,6 +894,9 @@ export function EcommerceCatalogPage({
         : { mode: 'imediata' },
       merchantId: activeCartStore.merchantId,
       merchantName: activeCartStore.storeName,
+      buyerId: verifiedCustomer.id,
+      buyerCpf: cleanBuyerCpf || undefined,
+      buyerPhone: buyerPhone || undefined,
       pickupAddress: activeCartStore.storeAddress,
       pickupNeighborhood: activeCartStore.neighborhood,
       pickupLat: activeCartStore.storeLat,
@@ -903,6 +945,7 @@ export function EcommerceCatalogPage({
       setCart({});
       setCartMerchantId(null);
       setCartSeedStore(null);
+      onOrderCreated?.(enrichedOrder);
       setPendingStoreSwitch(null);
       document
         .getElementById('catalogo-checkout-panel')
@@ -1404,6 +1447,12 @@ export function EcommerceCatalogPage({
                   const isScheduledOrder =
                     createdOrder.pickupSchedule?.mode === 'agendada';
 
+                  const isPaymentConfirmed =
+                    createdOrder.financialStatus === 'retido_em_custodia' ||
+                    createdOrder.financialStatus === 'liberado_split' ||
+                    createdOrder.paymentStatus === 'pago_lojista' ||
+                    createdOrder.paymentStatus === 'repassado';
+
                   return (
                     <div className="space-y-4">
                       <div className="flex items-start justify-between gap-2 border-b border-zinc-100 pb-3">
@@ -1415,8 +1464,16 @@ export function EcommerceCatalogPage({
                             size="sm"
                           />
                           <div className="min-w-0">
-                            <p className="text-xs font-semibold text-emerald-700">
-                              Pedido criado com entrega integrada
+                            <p
+                              className={`text-xs font-bold ${
+                                isPaymentConfirmed
+                                  ? 'text-emerald-700'
+                                  : 'text-amber-700'
+                              }`}
+                            >
+                              {isPaymentConfirmed
+                                ? 'Pedido Confirmado — Pagamento em Custódia'
+                                : `Aguardando Pagamento PIX (${createdOrder.code})`}
                             </p>
                             <h2 className="font-display text-lg font-bold text-zinc-950 truncate">
                               {createdOrder.merchantName}
@@ -1504,14 +1561,23 @@ export function EcommerceCatalogPage({
                         confirmButtonLabel="Confirmar Pagamento Pix Enviado"
                       />
 
-                      {createdOrder.confirmationCode && (
-                        <div className="rounded-lg border border-emerald-300 bg-emerald-50/70 p-3 flex items-center justify-between gap-2 text-xs">
-                          <span className="font-semibold text-emerald-950">
-                            Código de Entrega (4 dígitos):
-                          </span>
-                          <span className="rounded-md border border-emerald-500 bg-white px-2.5 py-1 font-mono text-base font-black tracking-[0.22em] text-emerald-800">
-                            {createdOrder.confirmationCode}
-                          </span>
+                      {isPaymentConfirmed && createdOrder.confirmationCode ? (
+                        <div className="rounded-lg border-2 border-emerald-400 bg-emerald-50 p-3 space-y-1 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-extrabold uppercase text-emerald-950">
+                              CÓDIGO DE CONFIRMAÇÃO DE ENTREGA:
+                            </span>
+                            <span className="rounded-md border border-emerald-500 bg-white px-2.5 py-1 font-mono text-base font-black tracking-[0.22em] text-emerald-800">
+                              {createdOrder.confirmationCode}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-emerald-900">
+                            Informe ao entregador somente no ato do recebimento para liberar o pagamento.
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-950">
+                          A entrega será liberada aos entregadores e o código de 4 dígitos aparecerá aqui após confirmar o PIX.
                         </div>
                       )}
 
@@ -2000,29 +2066,11 @@ export function EcommerceCatalogPage({
                       />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setPaymentMethod('pix_direto')}
-                        className={`rounded-lg border px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
-                          paymentMethod === 'pix_direto'
-                            ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
-                            : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
-                        }`}
-                      >
-                        Pix Direto à Loja
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPaymentMethod('pix_plataforma')}
-                        className={`rounded-lg border px-2.5 py-2 text-left text-xs font-semibold transition-colors ${
-                          paymentMethod === 'pix_plataforma'
-                            ? 'border-emerald-600 bg-emerald-50 text-emerald-950'
-                            : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50'
-                        }`}
-                      >
-                        Pix Plataforma
-                      </button>
+                    <div className="rounded-lg border border-emerald-600 bg-emerald-50 px-3 py-2 text-xs text-emerald-950">
+                      <p className="font-bold">Pix Plataforma RotaJusta</p>
+                      <p className="text-[11px] text-emerald-800">
+                        Pagamento seguro em custódia com Split após a entrega.
+                      </p>
                     </div>
 
                     {cartItems.length > 0 && (

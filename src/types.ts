@@ -59,7 +59,19 @@ export interface CourierDocumentsBundle {
 
 export type CargoSize = 'medio' | 'grande';
 
-export type PixKeyType = 'CPF' | 'Telefone' | 'E-mail' | 'Chave Aleatória';
+export type PixKeyType =
+  | 'CPF/CNPJ'
+  | 'CPF'
+  | 'Telefone'
+  | 'E-mail'
+  | 'Chave Aleatória';
+
+export type CourierStage =
+  | 'aceito'
+  | 'em_coleta'
+  | 'em_rota'
+  | 'chegou_no_local'
+  | 'entregue';
 
 export type PixPaymentMethod = 'pix_direto' | 'pix_plataforma';
 
@@ -189,7 +201,9 @@ export interface Profile {
   phone: string;
   email?: string;
   acceptsMarketing?: boolean;
+  pixKeyType?: PixKeyType;
   pixKey?: string;
+  asaasWalletId?: string;
   neighborhood: string;
   address?: string;
   twoFactorEnabled?: boolean;
@@ -257,6 +271,9 @@ export interface Order {
   merchantId: string;
   merchantName: string;
   merchantPhone?: string;
+  buyerId?: string;
+  buyerCpf?: string;
+  buyerPhone?: string;
   merchantRatingAvg?: number;
   merchantRatingCount?: number;
   pickupAddress: string;
@@ -296,11 +313,13 @@ export interface Order {
   appliedPlatformFee?: number;
   evBonusApplied?: number;
   netCourierPayout?: number;
+  courierStage?: CourierStage;
   courierQuickNotice?: CourierQuickNotice;
   courierNoticeHistory?: CourierQuickNotice[];
   createdAt: string;
   acceptedAt?: string;
   collectedAt?: string;
+  arrivedAtDeliveryAt?: string;
   completedAt?: string;
 }
 
