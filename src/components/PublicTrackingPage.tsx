@@ -710,46 +710,91 @@ export function PublicTrackingPage({
                     (!order.paymentStatus ||
                       order.paymentStatus === 'pendente_pagamento');
 
-                  if (isAwaitingStorefrontPix) {
-                    return (
-                      <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex items-center justify-between gap-3">
-                        <div className="space-y-0.5">
-                          <p className="text-xs font-extrabold uppercase tracking-wider text-amber-950">
-                            Aguardando Pagamento PIX ({order.code})
-                          </p>
-                          <p className="text-xs text-amber-900">
-                            O código de confirmação de 4 dígitos e a liberação da entrega serão exibidos assim que o pagamento PIX for confirmado.
-                          </p>
-                        </div>
-                        <FinancialCustodyBadge status={order.financialStatus} compact />
-                      </div>
-                    );
-                  }
-
                   return (
-                    <div className="rounded-xl border-2 border-emerald-400 bg-emerald-50 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-950">
-                            <KeyRound className="h-4 w-4 text-emerald-700" aria-hidden="true" />
-                            <span>
-                              CÓDIGO DE CONFIRMAÇÃO DE ENTREGA: {order.confirmationCode}
-                            </span>
-                          </span>
+                    <div className="space-y-3">
+                      {isAwaitingStorefrontPix && (
+                        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex items-center justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <p className="text-xs font-extrabold uppercase tracking-wider text-amber-950">
+                              Aguardando Pagamento PIX ({order.code})
+                            </p>
+                            <p className="text-xs text-amber-900">
+                              Assim que o pagamento PIX for confirmado em custódia, o pedido será liberado aos entregadores.
+                            </p>
+                          </div>
                           <FinancialCustodyBadge status={order.financialStatus} compact />
                         </div>
-                        <p className="text-xs text-emerald-900 font-medium leading-relaxed">
-                          Informe ao entregador somente no ato do recebimento para confirmar a entrega e liberar o pagamento.
-                        </p>
-                      </div>
+                      )}
 
-                      <div className="shrink-0 rounded-xl border-2 border-emerald-600 bg-white px-5 py-2.5 text-center shadow-2xs">
-                        <span className="block text-[10px] font-bold uppercase tracking-widest text-emerald-700">
-                          Código (4 dígitos)
-                        </span>
-                        <strong className="font-mono text-2xl sm:text-3xl font-black tracking-[0.25em] text-emerald-800 tabular-nums">
-                          {order.confirmationCode}
-                        </strong>
+                      <div
+                        className={`rounded-xl border-2 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${
+                          isAwaitingStorefrontPix
+                            ? 'border-amber-300 bg-amber-50/60'
+                            : 'border-emerald-400 bg-emerald-50'
+                        }`}
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider ${
+                                isAwaitingStorefrontPix
+                                  ? 'text-amber-950'
+                                  : 'text-emerald-950'
+                              }`}
+                            >
+                              <KeyRound
+                                className={`h-4 w-4 ${
+                                  isAwaitingStorefrontPix
+                                    ? 'text-amber-700'
+                                    : 'text-emerald-700'
+                                }`}
+                                aria-hidden="true"
+                              />
+                              <span>
+                                CÓDIGO DE CONFIRMAÇÃO DE ENTREGA: {order.confirmationCode}
+                              </span>
+                            </span>
+                            {!isAwaitingStorefrontPix && (
+                              <FinancialCustodyBadge status={order.financialStatus} compact />
+                            )}
+                          </div>
+                          <p
+                            className={`text-xs font-medium leading-relaxed ${
+                              isAwaitingStorefrontPix
+                                ? 'text-amber-900'
+                                : 'text-emerald-900'
+                            }`}
+                          >
+                            Informe ao entregador somente no ato do recebimento para confirmar a entrega e liberar o pagamento.
+                          </p>
+                        </div>
+
+                        <div
+                          className={`shrink-0 rounded-xl border-2 bg-white px-5 py-2.5 text-center shadow-2xs ${
+                            isAwaitingStorefrontPix
+                              ? 'border-amber-500'
+                              : 'border-emerald-600'
+                          }`}
+                        >
+                          <span
+                            className={`block text-[10px] font-bold uppercase tracking-widest ${
+                              isAwaitingStorefrontPix
+                                ? 'text-amber-800'
+                                : 'text-emerald-700'
+                            }`}
+                          >
+                            Código (4 dígitos)
+                          </span>
+                          <strong
+                            className={`font-mono text-2xl sm:text-3xl font-black tracking-[0.25em] tabular-nums ${
+                              isAwaitingStorefrontPix
+                                ? 'text-amber-900'
+                                : 'text-emerald-800'
+                            }`}
+                          >
+                            {order.confirmationCode}
+                          </strong>
+                        </div>
                       </div>
                     </div>
                   );

@@ -133,6 +133,7 @@ interface DbDeliveryRow {
   buyer_id?: string | null;
   buyer_cpf?: string | null;
   buyer_phone?: string | null;
+  buyer_email?: string | null;
   type: OrderType;
   pickup_address: string;
   delivery_region: string;
@@ -175,6 +176,44 @@ export function generateConfirmationCode4Digits(): string {
     return String(1000 + (arr[0] % 9000));
   }
   return String(Math.floor(1000 + Math.random() * 9000));
+}
+
+function deriveFallbackConfirmationCode4Digits(deliveryId: string): string {
+  const hex = deliveryId.replace(/[^a-fA-F0-9]/g, '');
+  if (hex.length >= 4) {
+    const parsed = parseInt(hex.slice(-4), 16);
+    if (!Number.isNaN(parsed)) {
+      return String(1000 + (parsed % 9000));
+    }
+  }
+  let hash = 0;
+  for (let i = 0; i < deliveryId.length; i += 1) {
+    hash = (hash * 31 + deliveryId.charCodeAt(i)) % 9000;
+  }
+  return String(1000 + Math.abs(hash));
+}
+
+function resolvePersistedOrDerivedConfirmationCode(
+  row: Pick<
+    DbDeliveryRow,
+    'id' | 'delivery_code' | 'codigo_confirmacao' | 'source_channel'
+  >
+): string {
+  const fromDeliveryCode =
+    row.delivery_code && /^\d{4}$/.test(row.delivery_code.trim())
+      ? row.delivery_code.trim()
+      : undefined;
+  const fromCodigoConfirmacao =
+    row.codigo_confirmacao && /^\d{4}$/.test(row.codigo_confirmacao.trim())
+      ? row.codigo_confirmacao.trim()
+      : undefined;
+  const codeMatch = String(row.source_channel || '').match(/\[CODE:(\d{4})\]/);
+  return (
+    fromDeliveryCode ||
+    fromCodigoConfirmacao ||
+    codeMatch?.[1] ||
+    deriveFallbackConfirmationCode4Digits(row.id)
+  );
 }
 
 function normalizeFinancialCustodyStatus(
@@ -309,7 +348,11 @@ async function getDeliveryOwnershipColumns(): Promise<DeliveryOwnershipColumn[]>
   return cachedDeliveryOwnershipColsPromise;
 }
 
-const DELIVERY_BUYER_CANDIDATES = ['buyer_id', 'buyer_cpf'] as const;
+const DELIVERY_BUYER_CANDIDATES = [
+  'buyer_id',
+  'buyer_cpf',
+  'buyer_email',
+] as const;
 type DeliveryBuyerColumn = (typeof DELIVERY_BUYER_CANDIDATES)[number];
 let cachedDeliveryBuyerColsPromise: Promise<DeliveryBuyerColumn[]> | null = null;
 
@@ -329,6 +372,103 @@ async function getDeliveryBuyerColumns(): Promise<DeliveryBuyerColumn[]> {
     })();
   }
   return cachedDeliveryBuyerColsPromise;
+}
+
+const DELIVERY_OPTIONAL_WRITE_CANDIDATES = [
+  'payment_method',
+  'request_direction',
+  'pickup_scheduled_at',
+  'pickup_deadline_at',
+  'buyer_id',
+  'buyer_cpf',
+  'buyer_phone',
+  'buyer_email',
+  'delivery_code',
+  'codigo_confirmacao',
+  'valor_loja',
+  'valor_entregador',
+  'comissao_plataforma',
+  'status_financeiro',
+  'asaas_split_response',
+  'arrived_at_delivery_at',
+  'completed_at',
+  'courier_notice',
+  'courier_notice_at',
+] as const;
+
+type DeliveryOptionalWriteColumn =
+  (typeof DELIVERY_OPTIONAL_WRITE_CANDIDATES)[number];
+
+let cachedSupportedDeliveryOptionalCols: Set<string> | null = null;
+let cachedDeliveryOptionalColsPromise: Promise<Set<string>> | null = null;
+
+async function getSupportedDeliveryOptionalColumns(): Promise<Set<string>> {
+  if (cachedSupportedDeliveryOptionalCols) {
+    return cachedSupportedDeliveryOptionalCols;
+  }
+  if (!cachedDeliveryOptionalColsPromise) {
+    cachedDeliveryOptionalColsPromise = (async () => {
+      const results = await Promise.all(
+        DELIVERY_OPTIONAL_WRITE_CANDIDATES.map(async (col) => {
+          const { error } = await supabase
+            .from('deliveries')
+            .select(col)
+            .limit(0);
+          return error ? null : col;
+        })
+      );
+      const supported = new Set<string>(
+        results.filter((c): c is DeliveryOptionalWriteColumn => c !== null)
+      );
+      cachedSupportedDeliveryOptionalCols = supported;
+      return supported;
+    })();
+  }
+  return cachedDeliveryOptionalColsPromise;
+}
+
+function extractMissingDeliveryColumnName(
+  error: { code?: string; message?: string } | null | undefined,
+  candidateKeys: string[]
+): string | null {
+  if (!error) return null;
+  const msg = error.message || '';
+  const isMissingColCode =
+    error.code === 'PGRST204' ||
+    error.code === '42703' ||
+    /column .* does not exist|could not find the '.*' column/i.test(msg);
+  if (!isMissingColCode) return null;
+
+  const pgrstMatch = msg.match(/could not find the '([^']+)' column/i);
+  if (pgrstMatch?.[1] && candidateKeys.includes(pgrstMatch[1])) {
+    return pgrstMatch[1];
+  }
+  const pgMatch = msg.match(/column ["']?([a-zA-Z0-9_]+)["']? does not exist/i);
+  if (pgMatch?.[1] && candidateKeys.includes(pgMatch[1])) {
+    return pgMatch[1];
+  }
+  const lower = msg.toLowerCase();
+  return (
+    candidateKeys.find(
+      (k) =>
+        (DELIVERY_OPTIONAL_WRITE_CANDIDATES as readonly string[]).includes(k) &&
+        lower.includes(k.toLowerCase())
+    ) || null
+  );
+}
+
+function buildFilteredDeliveryPayload(
+  payload: Record<string, unknown>,
+  supportedOptionalCols: Set<string>
+): Record<string, unknown> {
+  const filtered: Record<string, unknown> = {};
+  const optionalSet = new Set<string>(DELIVERY_OPTIONAL_WRITE_CANDIDATES);
+  for (const [key, value] of Object.entries(payload)) {
+    if (!optionalSet.has(key) || supportedOptionalCols.has(key)) {
+      filtered[key] = value;
+    }
+  }
+  return filtered;
 }
 
 interface DbDeliveryStopRow {
@@ -1164,7 +1304,6 @@ function normalizeOrderFromRows(
     }
   }
 
-  const codeMatch = rawSource.match(/\[CODE:(\d{4})\]/);
   const finMatch = rawSource.match(
     /\[FIN:(aguardando_pagamento|retido_em_custodia|liberado_split)\]/i
   );
@@ -1174,6 +1313,7 @@ function normalizeOrderFromRows(
   const buyerMatch = rawSource.match(/\[BUYER:([a-zA-Z0-9-]+)\]/);
   const bcpfMatch = rawSource.match(/\[BCPF:(\d{11,14})\]/);
   const bphoneMatch = rawSource.match(/\[BPHONE:([^\]]+)\]/);
+  const bemailMatch = rawSource.match(/\[BEMAIL:([^\]]+)\]/);
   const stgMatch = rawSource.match(
     /\[STG:(aceito|em_coleta|em_rota|chegou_no_local|entregue)\]/i
   );
@@ -1187,6 +1327,7 @@ function normalizeOrderFromRows(
       .replace(/\s*\[BUYER:[a-zA-Z0-9-]+\]/g, '')
       .replace(/\s*\[BCPF:\d{11,14}\]/g, '')
       .replace(/\s*\[BPHONE:[^\]]*\]/g, '')
+      .replace(/\s*\[BEMAIL:[^\]]*\]/g, '')
       .replace(/\s*\[STG:[^\]]*\]/g, '')
       .replace(/\s*\[ARR:[^\]]*\]/g, '')
       .replace(/\s*\[DIR:(?:enviar|receber)\]/g, '')
@@ -1233,15 +1374,7 @@ function normalizeOrderFromRows(
       ? 'pago_lojista'
       : 'pendente_pagamento';
 
-  const extractedConfirmationCode =
-    (row.delivery_code && /^\d{4}$/.test(row.delivery_code.trim())
-      ? row.delivery_code.trim()
-      : undefined) ||
-    (row.codigo_confirmacao && /^\d{4}$/.test(row.codigo_confirmacao.trim())
-      ? row.codigo_confirmacao.trim()
-      : undefined) ||
-    codeMatch?.[1] ||
-    undefined;
+  const extractedConfirmationCode = resolvePersistedOrDerivedConfirmationCode(row);
 
   const resolvedFinancialStatus = normalizeFinancialCustodyStatus(
     row.status_financeiro || finMatch?.[1],
@@ -1298,6 +1431,22 @@ function normalizeOrderFromRows(
     extractedStorefrontOrder?.customerPhone ||
     undefined;
 
+  let decodedBuyerEmail: string | undefined;
+  if (bemailMatch?.[1]) {
+    try {
+      decodedBuyerEmail = decodeURIComponent(bemailMatch[1]);
+    } catch {
+      decodedBuyerEmail = bemailMatch[1];
+    }
+  }
+  const extractedBuyerEmail =
+    normalizeEmail(
+      row.buyer_email ||
+        decodedBuyerEmail ||
+        extractedStorefrontOrder?.customerEmail ||
+        ''
+    ) || undefined;
+
   const arrivedEvent = historyEvents.find((e) => e.type === 'chegou_entrega');
   const extractedArrivedAt =
     row.arrived_at_delivery_at ||
@@ -1343,6 +1492,7 @@ function normalizeOrderFromRows(
     buyerId: extractedBuyerId,
     buyerCpf: extractedBuyerCpf,
     buyerPhone: extractedBuyerPhone,
+    buyerEmail: extractedBuyerEmail,
     merchantRatingAvg: merchantProfile?.ratingAvg,
     merchantRatingCount: merchantProfile?.ratingCount,
     pickupAddress: parsedPickup.address,
@@ -1374,7 +1524,13 @@ function normalizeOrderFromRows(
               : {}),
           }
         : undefined,
-    storefrontOrder: extractedStorefrontOrder,
+    storefrontOrder: extractedStorefrontOrder
+      ? {
+          ...extractedStorefrontOrder,
+          customerEmail:
+            extractedStorefrontOrder.customerEmail || extractedBuyerEmail,
+        }
+      : undefined,
     stops,
     grossTotal:
       row.total_price !== null && row.total_price !== undefined
@@ -2027,11 +2183,13 @@ export async function fetchAllDeliveries(
 export async function fetchDeliveriesForMerchant(
   merchantProfileId: string,
   profilesList?: Profile[],
-  buyerCpf?: string
+  buyerCpf?: string,
+  buyerEmail?: string
 ): Promise<Order[]> {
   const cleanId = String(merchantProfileId || '').trim();
   const cleanCpf = onlyDigits(buyerCpf || '');
-  if (!cleanId && !cleanCpf) return [];
+  const cleanEmail = normalizeEmail(buyerEmail || '');
+  if (!cleanId && !cleanCpf && !cleanEmail) return [];
 
   const safeFilterId = cleanId.replace(/[^a-zA-Z0-9_-]/g, '');
   const [ownershipCols, buyerCols] = await Promise.all([
@@ -2061,6 +2219,16 @@ export async function fetchDeliveriesForMerchant(
       orFilters.push(`buyer_cpf.eq.${cleanCpf}`);
     }
     orFilters.push(`source_channel.ilike.%[BCPF:${cleanCpf}]%`);
+  }
+  if (cleanEmail) {
+    if (buyerCols.includes('buyer_email')) {
+      orFilters.push(`buyer_email.ilike.${cleanEmail}`);
+    }
+    const encodedEmail = encodeURIComponent(cleanEmail);
+    orFilters.push(`source_channel.ilike.%[BEMAIL:${encodedEmail}]%`);
+    if (encodedEmail !== cleanEmail) {
+      orFilters.push(`source_channel.ilike.%[BEMAIL:${cleanEmail}]%`);
+    }
   }
 
   if (orFilters.length > 0) {
@@ -2093,6 +2261,14 @@ export async function fetchDeliveriesForMerchant(
       }
       if (cleanCpf && order.buyerCpf && onlyDigits(order.buyerCpf) === cleanCpf) {
         return true;
+      }
+      if (cleanEmail) {
+        const orderEmail = normalizeEmail(
+          order.buyerEmail || order.storefrontOrder?.customerEmail || ''
+        );
+        if (orderEmail && orderEmail === cleanEmail) {
+          return true;
+        }
       }
       return false;
     });
@@ -3591,6 +3767,10 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
     const deadline = order.pickupSchedule.deadlineAt || '';
     sourceTags.push(`[AGD:${modeTag}|${ready}|${deadline}]`);
   }
+  const cleanBuyerEmail = normalizeEmail(
+    order.buyerEmail || order.storefrontOrder?.customerEmail || ''
+  );
+
   if (order.storefrontOrder) {
     const safeStorefrontSummary: StorefrontOrderSummary = {
       items: order.storefrontOrder.items,
@@ -3604,6 +3784,7 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
       ...(order.storefrontOrder.customerPhone
         ? { customerPhone: order.storefrontOrder.customerPhone }
         : {}),
+      ...(cleanBuyerEmail ? { customerEmail: cleanBuyerEmail } : {}),
     };
     sourceTags.push(encodeStorefrontOrderTag(safeStorefrontSummary));
     const cleanCustomerId = String(order.storefrontOrder.customerId || '').trim();
@@ -3648,6 +3829,9 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
   if (cleanBuyerPhone) {
     sourceTags.push(`[BPHONE:${encodeURIComponent(cleanBuyerPhone)}]`);
   }
+  if (cleanBuyerEmail) {
+    sourceTags.push(`[BEMAIL:${encodeURIComponent(cleanBuyerEmail)}]`);
+  }
 
   if (order.freightDetails?.selectedFleetVehicleId) {
     const fltPayload = encodeURIComponent(
@@ -3671,9 +3855,10 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
   const sourceChannelWithTags =
     sourceTags.length > 0 ? `${baseName} ${sourceTags.join(' ')}` : baseName;
 
-  const ownershipCols = hasValidMerchantId
-    ? await getDeliveryOwnershipColumns()
-    : [];
+  const [ownershipCols, supportedOptionalCols] = await Promise.all([
+    hasValidMerchantId ? getDeliveryOwnershipColumns() : Promise.resolve([]),
+    getSupportedDeliveryOptionalColumns(),
+  ]);
   const ownershipFields: Record<string, unknown> = {};
   for (const col of ownershipCols) {
     ownershipFields[col] = cleanMerchantId;
@@ -3701,18 +3886,19 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
     payment_status: 'pendente_pagamento' as PaymentStatus,
     driver_id: null,
     driver_name: null,
-    source_channel: sourceChannelWithTags,
+    source_channel:
+      !supportedOptionalCols.has('payment_method') &&
+      chosenMethod === 'pix_plataforma'
+        ? `${sourceChannelWithTags} [PIX:plataforma]`
+        : sourceChannelWithTags,
   };
 
   const insertDeliveryWithColumnsFallback = async (
     statusToWrite: DbDeliveryStatus
   ) => {
-    const payloadBase: Record<string, unknown> = {
+    const rawCandidate: Record<string, unknown> = {
       ...basePayload,
       status: statusToWrite,
-    };
-    const extendedPayload: Record<string, unknown> = {
-      ...payloadBase,
       payment_method: chosenMethod,
       request_direction: order.flowDirection === 'receber' ? 'receive' : 'send',
       pickup_scheduled_at: order.pickupSchedule?.readyAt
@@ -3724,6 +3910,7 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
       buyer_id: cleanBuyerId || null,
       buyer_cpf: cleanBuyerCpf || null,
       buyer_phone: cleanBuyerPhone || null,
+      buyer_email: cleanBuyerEmail || null,
       delivery_code: confirmationCode,
       codigo_confirmacao: confirmationCode,
       valor_loja: storePayout,
@@ -3732,105 +3919,46 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
       status_financeiro: initialFinancialStatus,
     };
 
-    const firstTry = await supabase
-      .from('deliveries')
-      .insert(extendedPayload)
-      .select('*')
-      .single();
+    const currentPayload = buildFilteredDeliveryPayload(
+      rawCandidate,
+      supportedOptionalCols
+    );
 
-    if (
-      firstTry.error &&
-      (firstTry.error.code === 'PGRST204' ||
-        firstTry.error.code === '42703' ||
-        firstTry.error.message.includes('payment_method') ||
-        firstTry.error.message.includes('request_direction') ||
-        firstTry.error.message.includes('pickup_scheduled_at') ||
-        firstTry.error.message.includes('pickup_deadline_at') ||
-        firstTry.error.message.includes('buyer_id') ||
-        firstTry.error.message.includes('buyer_cpf') ||
-        firstTry.error.message.includes('buyer_phone') ||
-        firstTry.error.message.includes('delivery_code') ||
-        firstTry.error.message.includes('codigo_confirmacao') ||
-        firstTry.error.message.includes('valor_loja') ||
-        firstTry.error.message.includes('valor_entregador') ||
-        firstTry.error.message.includes('comissao_plataforma') ||
-        firstTry.error.message.includes('status_financeiro'))
-    ) {
-      const retryWithoutBuyerCols = await supabase
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const res = await supabase
         .from('deliveries')
-        .insert({
-          ...payloadBase,
-          payment_method: chosenMethod,
-          request_direction:
-            order.flowDirection === 'receber' ? 'receive' : 'send',
-          pickup_scheduled_at: order.pickupSchedule?.readyAt
-            ? new Date(order.pickupSchedule.readyAt).toISOString()
-            : null,
-          pickup_deadline_at: order.pickupSchedule?.deadlineAt
-            ? new Date(order.pickupSchedule.deadlineAt).toISOString()
-            : null,
-          codigo_confirmacao: confirmationCode,
-          valor_loja: storePayout,
-          valor_entregador: courierSplitPayout,
-          comissao_plataforma: platformCommission,
-          status_financeiro: initialFinancialStatus,
-        })
+        .insert(currentPayload)
         .select('*')
         .single();
 
-      if (!retryWithoutBuyerCols.error) {
-        return retryWithoutBuyerCols;
+      if (!res.error) {
+        return res;
       }
 
-      const retryWithoutCustodyCols = await supabase
-        .from('deliveries')
-        .insert({
-          ...payloadBase,
-          payment_method: chosenMethod,
-          request_direction:
-            order.flowDirection === 'receber' ? 'receive' : 'send',
-          pickup_scheduled_at: order.pickupSchedule?.readyAt
-            ? new Date(order.pickupSchedule.readyAt).toISOString()
-            : null,
-          pickup_deadline_at: order.pickupSchedule?.deadlineAt
-            ? new Date(order.pickupSchedule.deadlineAt).toISOString()
-            : null,
-        })
-        .select('*')
-        .single();
-
-      if (!retryWithoutCustodyCols.error) {
-        return retryWithoutCustodyCols;
+      const missingCol = extractMissingDeliveryColumnName(
+        res.error,
+        Object.keys(currentPayload)
+      );
+      if (!missingCol) {
+        return res;
       }
-
-      const fallbackSource =
-        chosenMethod === 'pix_plataforma'
-          ? `${sourceChannelWithTags} [PIX:plataforma]`
-          : sourceChannelWithTags;
-      const retryWithPaymentMethod = await supabase
-        .from('deliveries')
-        .insert({
-          ...payloadBase,
-          payment_method: chosenMethod,
-        })
-        .select('*')
-        .single();
-
-      if (!retryWithPaymentMethod.error) {
-        return retryWithPaymentMethod;
+      supportedOptionalCols.delete(missingCol);
+      delete currentPayload[missingCol];
+      if (
+        missingCol === 'payment_method' &&
+        chosenMethod === 'pix_plataforma' &&
+        typeof currentPayload.source_channel === 'string' &&
+        !currentPayload.source_channel.includes('[PIX:plataforma]')
+      ) {
+        currentPayload.source_channel = `${currentPayload.source_channel} [PIX:plataforma]`;
       }
-
-      return supabase
-        .from('deliveries')
-        .insert({
-          ...payloadBase,
-          source_channel: fallbackSource,
-        })
-        .select('*')
-        .single();
     }
 
-    return firstTry;
+    return supabase
+      .from('deliveries')
+      .insert(currentPayload)
+      .select('*')
+      .single();
   };
 
   let { data: insertedDelivery, error: deliveryError } =
@@ -3881,6 +4009,7 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
     buyerId: normalized.buyerId || cleanBuyerId || undefined,
     buyerCpf: normalized.buyerCpf || cleanBuyerCpf || undefined,
     buyerPhone: normalized.buyerPhone || cleanBuyerPhone || undefined,
+    buyerEmail: normalized.buyerEmail || cleanBuyerEmail || undefined,
     confirmationCode: normalized.confirmationCode || confirmationCode,
   };
 }
@@ -3897,11 +4026,14 @@ export async function updateDeliveryPaymentStatusInSupabase(
       ? 'retido_em_custodia'
       : 'aguardando_pagamento';
 
-  const { data: currentRow } = await supabase
-    .from('deliveries')
-    .select('source_channel')
-    .eq('id', orderId)
-    .maybeSingle();
+  const [{ data: currentRow }, supportedOptionalCols] = await Promise.all([
+    supabase
+      .from('deliveries')
+      .select('source_channel')
+      .eq('id', orderId)
+      .maybeSingle(),
+    getSupportedDeliveryOptionalColumns(),
+  ]);
 
   const rawSource = String(
     (currentRow as { source_channel?: string | null } | null)?.source_channel ||
@@ -3913,29 +4045,32 @@ export async function updateDeliveryPaymentStatusInSupabase(
     `[FIN:${nextFinStatus}]`
   );
 
-  let { data: updatedDelivery, error } = await supabase
-    .from('deliveries')
-    .update({
+  const updatePayload = buildFilteredDeliveryPayload(
+    {
       payment_status: paymentStatus,
       status_financeiro: nextFinStatus,
       source_channel: nextSource,
-    })
+    },
+    supportedOptionalCols
+  );
+
+  let { data: updatedDelivery, error } = await supabase
+    .from('deliveries')
+    .update(updatePayload)
     .eq('id', orderId)
     .select('*')
     .single();
 
-  if (
-    error &&
-    (error.code === 'PGRST204' ||
-      error.code === '42703' ||
-      error.message.includes('status_financeiro'))
-  ) {
+  const missingCol = extractMissingDeliveryColumnName(
+    error,
+    Object.keys(updatePayload)
+  );
+  if (missingCol) {
+    supportedOptionalCols.delete(missingCol);
+    delete updatePayload[missingCol];
     const retryRes = await supabase
       .from('deliveries')
-      .update({
-        payment_status: paymentStatus,
-        source_channel: nextSource,
-      })
+      .update(updatePayload)
       .eq('id', orderId)
       .select('*')
       .single();
@@ -3970,11 +4105,14 @@ export async function acceptDeliveryInSupabase(
     propulsion: PropulsionType;
   }
 ): Promise<Order> {
-  const { data: currentRow } = await supabase
-    .from('deliveries')
-    .select('source_channel, valor_loja')
-    .eq('id', order.id)
-    .maybeSingle();
+  const [{ data: currentRow }, supportedOptionalCols] = await Promise.all([
+    supabase
+      .from('deliveries')
+      .select('source_channel, valor_loja')
+      .eq('id', order.id)
+      .maybeSingle(),
+    getSupportedDeliveryOptionalColumns(),
+  ]);
 
   const rawSource = String(
     (currentRow as { source_channel?: string | null } | null)?.source_channel ||
@@ -4000,9 +4138,8 @@ export async function acceptDeliveryInSupabase(
     '[STG:aceito]'
   );
 
-  let { data: updatedRow, error } = await supabase
-    .from('deliveries')
-    .update({
+  const acceptPayload = buildFilteredDeliveryPayload(
+    {
       status: 'em_rota' as DbDeliveryStatus,
       driver_id: courier.id,
       driver_name: courier.name,
@@ -4011,30 +4148,30 @@ export async function acceptDeliveryInSupabase(
       valor_entregador: settlement.netPayout,
       comissao_plataforma: settlement.platformFee,
       source_channel: updatedSourceWithStage,
-    })
+    },
+    supportedOptionalCols
+  );
+
+  let { data: updatedRow, error } = await supabase
+    .from('deliveries')
+    .update(acceptPayload)
     .eq('id', order.id)
     .in('status', ['disponivel', 'aguardando'])
     .is('driver_id', null)
     .select('*')
     .single();
 
-  if (
-    error &&
-    (error.code === 'PGRST204' ||
-      error.code === '42703' ||
-      error.message.includes('valor_entregador') ||
-      error.message.includes('comissao_plataforma'))
-  ) {
+  for (let attempt = 0; attempt < 3 && error; attempt += 1) {
+    const missingCol = extractMissingDeliveryColumnName(
+      error,
+      Object.keys(acceptPayload)
+    );
+    if (!missingCol) break;
+    supportedOptionalCols.delete(missingCol);
+    delete acceptPayload[missingCol];
     const retryRes = await supabase
       .from('deliveries')
-      .update({
-        status: 'em_rota' as DbDeliveryStatus,
-        driver_id: courier.id,
-        driver_name: courier.name,
-        platform_fee: settlement.platformFee,
-        driver_payout: settlement.netPayout,
-        source_channel: updatedSourceWithStage,
-      })
+      .update(acceptPayload)
       .eq('id', order.id)
       .in('status', ['disponivel', 'aguardando'])
       .is('driver_id', null)
@@ -4385,11 +4522,14 @@ export async function markArrivedAtDeliveryInSupabase(params: {
   const { orderId, stopSequence, profilesList } = params;
   const nowIso = new Date().toISOString();
 
-  const { data: currentRow } = await supabase
-    .from('deliveries')
-    .select('source_channel')
-    .eq('id', orderId)
-    .maybeSingle();
+  const [{ data: currentRow }, supportedOptionalCols] = await Promise.all([
+    supabase
+      .from('deliveries')
+      .select('source_channel')
+      .eq('id', orderId)
+      .maybeSingle(),
+    getSupportedDeliveryOptionalColumns(),
+  ]);
 
   const rawExistingSource = String(
     (currentRow as { source_channel?: string | null } | null)
@@ -4420,32 +4560,37 @@ export async function markArrivedAtDeliveryInSupabase(params: {
     .replace(/\s+/g, ' ')
     .trim();
 
-  let { data: updatedRow, error } = await supabase
-    .from('deliveries')
-    .update({
+  const arrivePayload = buildFilteredDeliveryPayload(
+    {
       courier_notice: 'chegou_entrega',
       courier_notice_at: nowIso,
+      arrived_at_delivery_at: nowIso,
       source_channel: nextSourceChannel,
-    })
+    },
+    supportedOptionalCols
+  );
+
+  let { data: updatedRow, error } = await supabase
+    .from('deliveries')
+    .update(arrivePayload)
     .eq('id', orderId)
     .select('*')
     .single();
 
-  if (
-    error &&
-    (error.code === 'PGRST204' ||
-      error.code === '42703' ||
-      error.message.includes('courier_notice'))
-  ) {
+  for (let attempt = 0; attempt < 3 && error; attempt += 1) {
+    const missingCol = extractMissingDeliveryColumnName(
+      error,
+      Object.keys(arrivePayload)
+    );
+    if (!missingCol) break;
+    supportedOptionalCols.delete(missingCol);
+    delete arrivePayload[missingCol];
     const retryRes = await supabase
       .from('deliveries')
-      .update({
-        source_channel: nextSourceChannel,
-      })
+      .update(arrivePayload)
       .eq('id', orderId)
       .select('*')
       .single();
-
     updatedRow = retryRes.data;
     error = retryRes.error;
   }
@@ -4597,63 +4742,42 @@ export async function confirmDeliveryStopInSupabase(params: {
     `[ASAAS:${encodeURIComponent(splitResult.statusLabel)}|${splitResult.releasedAt}]`
   );
 
-  let { data: updatedDelivery, error: deliveryError } = await supabase
-    .from('deliveries')
-    .update({
+  const supportedOptionalCols = await getSupportedDeliveryOptionalColumns();
+  const stopCompletePayload = buildFilteredDeliveryPayload(
+    {
       status: 'entregue' as DbDeliveryStatus,
       payment_status: 'repassado' as PaymentStatus,
       status_financeiro: 'liberado_split',
       completed_at: deliveredAt,
       asaas_split_response: splitResult.statusLabel,
       source_channel: finalSource,
-    })
+    },
+    supportedOptionalCols
+  );
+
+  let { data: updatedDelivery, error: deliveryError } = await supabase
+    .from('deliveries')
+    .update(stopCompletePayload)
     .eq('id', order.id)
     .select('*')
     .single();
 
-  if (
-    deliveryError &&
-    (deliveryError.code === 'PGRST204' ||
-      deliveryError.code === '42703' ||
-      deliveryError.message.includes('completed_at') ||
-      deliveryError.message.includes('status_financeiro') ||
-      deliveryError.message.includes('asaas_split_response'))
-  ) {
-    // Retry with core columns + status_financeiro (without completed_at / asaas_split_response if missing)
-    const retryWithFin = await supabase
+  for (let attempt = 0; attempt < 4 && deliveryError; attempt += 1) {
+    const missingCol = extractMissingDeliveryColumnName(
+      deliveryError,
+      Object.keys(stopCompletePayload)
+    );
+    if (!missingCol) break;
+    supportedOptionalCols.delete(missingCol);
+    delete stopCompletePayload[missingCol];
+    const retryRes = await supabase
       .from('deliveries')
-      .update({
-        status: 'entregue' as DbDeliveryStatus,
-        payment_status: 'repassado' as PaymentStatus,
-        status_financeiro: 'liberado_split',
-        source_channel: finalSource,
-      })
+      .update(stopCompletePayload)
       .eq('id', order.id)
       .select('*')
       .single();
-
-    if (
-      retryWithFin.error &&
-      (retryWithFin.error.code === 'PGRST204' ||
-        retryWithFin.error.code === '42703' ||
-        retryWithFin.error.message.includes('status_financeiro'))
-    ) {
-      const retryBase = await supabase
-        .from('deliveries')
-        .update({
-          status: 'entregue' as DbDeliveryStatus,
-          payment_status: 'repassado' as PaymentStatus,
-          source_channel: finalSource,
-        })
-        .eq('id', order.id)
-        .select('*')
-        .single();
-      updatedDelivery = retryBase.data;
-      deliveryError = retryBase.error;
-    } else {
-      updatedDelivery = retryWithFin.data;
-      deliveryError = retryWithFin.error;
-    }
+    updatedDelivery = retryRes.data;
+    deliveryError = retryRes.error;
   }
 
   if (deliveryError) {
@@ -4794,15 +4918,7 @@ export async function completeDeliveryInSupabase(
 
   const dbRow = existingRow as DbDeliveryRow;
   const rawSource = String(dbRow.source_channel || 'Lojista Porto Alegre');
-  const codeTagMatch = rawSource.match(/\[CODE:(\d{4})\]/);
-  const storedCode =
-    (dbRow.delivery_code && /^\d{4}$/.test(dbRow.delivery_code.trim())
-      ? dbRow.delivery_code.trim()
-      : undefined) ||
-    (dbRow.codigo_confirmacao && /^\d{4}$/.test(dbRow.codigo_confirmacao.trim())
-      ? dbRow.codigo_confirmacao.trim()
-      : undefined) ||
-    codeTagMatch?.[1];
+  const storedCode = resolvePersistedOrDerivedConfirmationCode(dbRow);
 
   const cleanInputCode = (confirmationCodeInput || '')
     .replace(/\D/g, '')
@@ -4868,8 +4984,13 @@ export async function completeDeliveryInSupabase(
     .eq('delivery_id', orderId)
     .neq('status', 'entregue');
 
-  const sourceWithStage = replaceOrAppendSourceTag(
+  const sourceWithCode = replaceOrAppendSourceTag(
     rawSource,
+    /\s*\[CODE:[^\]]*\]/g,
+    `[CODE:${storedCode}]`
+  );
+  const sourceWithStage = replaceOrAppendSourceTag(
+    sourceWithCode,
     /\s*\[STG:[^\]]*\]/g,
     '[STG:entregue]'
   );
@@ -4889,35 +5010,37 @@ export async function completeDeliveryInSupabase(
     `[ASAAS:${encodeURIComponent(splitResult.statusLabel)}|${splitResult.releasedAt}]`
   );
 
-  let { data: updatedDelivery, error } = await supabase
-    .from('deliveries')
-    .update({
+  const supportedOptionalCols = await getSupportedDeliveryOptionalColumns();
+  const completePayload = buildFilteredDeliveryPayload(
+    {
       status: 'entregue' as DbDeliveryStatus,
       payment_status: 'repassado' as PaymentStatus,
       status_financeiro: 'liberado_split',
       completed_at: completedAt,
       asaas_split_response: splitResult.statusLabel,
       source_channel: finalSource,
-    })
+    },
+    supportedOptionalCols
+  );
+
+  let { data: updatedDelivery, error } = await supabase
+    .from('deliveries')
+    .update(completePayload)
     .eq('id', orderId)
     .select('*')
     .single();
 
-  if (
-    error &&
-    (error.code === 'PGRST204' ||
-      error.code === '42703' ||
-      error.message.includes('completed_at') ||
-      error.message.includes('status_financeiro') ||
-      error.message.includes('asaas_split_response'))
-  ) {
+  for (let attempt = 0; attempt < 4 && error; attempt += 1) {
+    const missingCol = extractMissingDeliveryColumnName(
+      error,
+      Object.keys(completePayload)
+    );
+    if (!missingCol) break;
+    supportedOptionalCols.delete(missingCol);
+    delete completePayload[missingCol];
     const retryRes = await supabase
       .from('deliveries')
-      .update({
-        status: 'entregue' as DbDeliveryStatus,
-        payment_status: 'repassado' as PaymentStatus,
-        source_channel: finalSource,
-      })
+      .update(completePayload)
       .eq('id', orderId)
       .select('*')
       .single();

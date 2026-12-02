@@ -90,6 +90,7 @@ import {
 } from './types';
 import { formatVehicleModelAndColor } from './utils/courierIdentity';
 import { onlyDigits } from './utils/documentValidation';
+import { normalizeEmail } from './utils/emailValidation';
 import {
   formatBRL,
   formatDateTimeBR,
@@ -130,11 +131,18 @@ function matchesBuyerOrMerchantScope(order: Order, user: Profile): boolean {
     return true;
   }
   const userCpf = onlyDigits(user.documentNumber || user.document || '');
-  return Boolean(
+  if (
     userCpf &&
-      order.buyerCpf &&
-      onlyDigits(order.buyerCpf) === userCpf
+    order.buyerCpf &&
+    onlyDigits(order.buyerCpf) === userCpf
+  ) {
+    return true;
+  }
+  const userEmail = normalizeEmail(user.email || '');
+  const orderEmail = normalizeEmail(
+    order.buyerEmail || order.storefrontOrder?.customerEmail || ''
   );
+  return Boolean(userEmail && orderEmail && userEmail === orderEmail);
 }
 
 function getInitialTrackingCodeFromUrl(): string {
@@ -263,11 +271,21 @@ export default function App() {
   const [ecommerceInitialSelection, setEcommerceInitialSelection] =
     useState<EcommerceCatalogSelection | null>(null);
   const [previewStorefrontMerchantId, setPreviewStorefrontMerchantId] =
-    useState<string | null>(null);
+    useState<string | null>(() =>
+      initialRestoredUser && initialStorefrontId ? initialStorefrontId : null
+    );
   const [previewEcommerceCatalog, setPreviewEcommerceCatalog] =
-    useState<boolean>(false);
+    useState<boolean>(() =>
+      Boolean(initialRestoredUser && initialEcommerceFlag && !initialStorefrontId)
+    );
   const [previewTrackingCode, setPreviewTrackingCode] = useState<string | null>(
-    () => (initialRestoredUser && initialTrackingCode ? initialTrackingCode : null)
+    () =>
+      initialRestoredUser &&
+      initialTrackingCode &&
+      !initialStorefrontId &&
+      !initialEcommerceFlag
+        ? initialTrackingCode
+        : null
   );
   const [authInitialTab, setAuthInitialTab] = useState<AuthTab>('entrar');
   const [authInitialRegChoice, setAuthInitialRegChoice] =
@@ -633,11 +651,7 @@ export default function App() {
                 );
               }
 
-              if (
-                isAvailableRow &&
-                freshOrder.status === 'Aguardando' &&
-                !freshOrder.assignedCourierId
-              ) {
+              if (isAvailableRow && isOrderReadyForCourierOffer(freshOrder)) {
                 setWaitingOrders((prev) =>
                   prev.some((o) => o.id === freshOrder.id)
                     ? prev.map((o) =>
@@ -741,11 +755,7 @@ export default function App() {
                 );
               }
 
-              if (
-                isAvailableRow &&
-                updatedOrder.status === 'Aguardando' &&
-                !updatedOrder.assignedCourierId
-              ) {
+              if (isAvailableRow && isOrderReadyForCourierOffer(updatedOrder)) {
                 setWaitingOrders((prev) =>
                   prev.some((o) => o.id === updatedOrder.id)
                     ? prev.map((o) =>
@@ -981,7 +991,8 @@ export default function App() {
               fetchDeliveriesForMerchant(
                 user.id,
                 undefined,
-                userCpf || undefined
+                userCpf || undefined,
+                normalizeEmail(user.email || '') || undefined
               ),
             ]);
           const couriers = directory.filter(
@@ -1191,12 +1202,45 @@ export default function App() {
     await loadRoleWorkspaceData(profile, false);
   };
 
+  const upsertOrderFromCheckout = useCallback((targetOrder: Order) => {
+    const activeUser = currentUserRef.current;
+    const shouldTrackInOrders =
+      !activeUser ||
+      activeUser.role === 'admin' ||
+      matchesBuyerOrMerchantScope(targetOrder, activeUser);
+
+    if (shouldTrackInOrders) {
+      setOrders((prev) =>
+        prev.some((o) => o.id === targetOrder.id)
+          ? prev.map((o) => (o.id === targetOrder.id ? targetOrder : o))
+          : [targetOrder, ...prev]
+      );
+    }
+
+    if (isOrderReadyForCourierOffer(targetOrder)) {
+      setWaitingOrders((prev) =>
+        prev.some((o) => o.id === targetOrder.id)
+          ? prev.map((o) => (o.id === targetOrder.id ? targetOrder : o))
+          : [targetOrder, ...prev]
+      );
+    } else {
+      setWaitingOrders((prev) =>
+        prev.filter((o) => o.id !== targetOrder.id)
+      );
+    }
+  }, []);
+
   const handleLogout = () => {
     clearPersistedSession();
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.delete('rastreio');
       url.searchParams.delete('pedido');
+      url.searchParams.delete('compra');
+      url.searchParams.delete('loja');
+      url.searchParams.delete('vitrine');
+      url.searchParams.delete('catalogo');
+      url.searchParams.delete('ofertas');
       window.history.replaceState({}, '', url.toString());
     }
     setCurrentUser(null);
@@ -1252,6 +1296,7 @@ export default function App() {
       const url = new URL(window.location.href);
       url.searchParams.delete('loja');
       url.searchParams.delete('vitrine');
+      url.searchParams.delete('compra');
       window.history.replaceState({}, '', url.toString());
     }
     setStorefrontMerchantId('');
@@ -1265,6 +1310,7 @@ export default function App() {
       const url = new URL(window.location.href);
       url.searchParams.delete('catalogo');
       url.searchParams.delete('ofertas');
+      url.searchParams.delete('compra');
       url.searchParams.set('loja', merchantId);
       window.history.replaceState({}, '', url.toString());
     }
@@ -1282,6 +1328,7 @@ export default function App() {
         url.searchParams.delete('vitrine');
         url.searchParams.delete('rastreio');
         url.searchParams.delete('pedido');
+        url.searchParams.delete('compra');
         url.searchParams.set('catalogo', '1');
         window.history.replaceState({}, '', url.toString());
       }
@@ -1301,6 +1348,7 @@ export default function App() {
       const url = new URL(window.location.href);
       url.searchParams.delete('catalogo');
       url.searchParams.delete('ofertas');
+      url.searchParams.delete('compra');
       window.history.replaceState({}, '', url.toString());
     }
     setEcommerceInitialSelection(null);
@@ -1784,6 +1832,15 @@ export default function App() {
 
       let enrichedOrder: Order = {
         ...updatedOrder,
+        merchantId: updatedOrder.merchantId || targetOrder.merchantId,
+        buyerId: updatedOrder.buyerId || targetOrder.buyerId,
+        buyerCpf: updatedOrder.buyerCpf || targetOrder.buyerCpf,
+        buyerPhone: updatedOrder.buyerPhone || targetOrder.buyerPhone,
+        buyerEmail: updatedOrder.buyerEmail || targetOrder.buyerEmail,
+        confirmationCode:
+          updatedOrder.confirmationCode || targetOrder.confirmationCode,
+        storefrontOrder:
+          updatedOrder.storefrontOrder || targetOrder.storefrontOrder,
         assignedCourierAvatarUrl:
           updatedOrder.assignedCourierAvatarUrl || courier.avatarUrl,
         assignedCourierVehicleType:
@@ -1894,7 +1951,16 @@ export default function App() {
           o.id === orderId
             ? {
                 ...updatedOrder,
+                merchantId: updatedOrder.merchantId || o.merchantId,
                 merchantPhone: updatedOrder.merchantPhone || o.merchantPhone,
+                buyerId: updatedOrder.buyerId || o.buyerId,
+                buyerCpf: updatedOrder.buyerCpf || o.buyerCpf,
+                buyerPhone: updatedOrder.buyerPhone || o.buyerPhone,
+                buyerEmail: updatedOrder.buyerEmail || o.buyerEmail,
+                confirmationCode:
+                  updatedOrder.confirmationCode || o.confirmationCode,
+                storefrontOrder:
+                  updatedOrder.storefrontOrder || o.storefrontOrder,
               }
             : o
         )
@@ -1983,7 +2049,16 @@ export default function App() {
           o.id === orderId
             ? {
                 ...updatedOrder,
+                merchantId: updatedOrder.merchantId || o.merchantId,
                 merchantPhone: updatedOrder.merchantPhone || o.merchantPhone,
+                buyerId: updatedOrder.buyerId || o.buyerId,
+                buyerCpf: updatedOrder.buyerCpf || o.buyerCpf,
+                buyerPhone: updatedOrder.buyerPhone || o.buyerPhone,
+                buyerEmail: updatedOrder.buyerEmail || o.buyerEmail,
+                confirmationCode:
+                  updatedOrder.confirmationCode || o.confirmationCode,
+                storefrontOrder:
+                  updatedOrder.storefrontOrder || o.storefrontOrder,
               }
             : o
         )
@@ -2474,74 +2549,229 @@ export default function App() {
     }
   };
 
-  // Show Landing Page, Public Storefront, Public Tracking Page, or Login / Signup gate when no user is logged into the session
+  const activeStorefrontMerchantId = currentUser
+    ? previewStorefrontMerchantId
+    : unauthView === 'storefront'
+    ? storefrontMerchantId
+    : null;
+  const isShowingEcommerce = currentUser
+    ? previewEcommerceCatalog
+    : unauthView === 'ecommerce';
+  const isShowingTracking = currentUser
+    ? Boolean(previewTrackingCode)
+    : unauthView === 'tracking';
+  const activeTrackingCode = currentUser
+    ? previewTrackingCode || ''
+    : trackingCodeQuery;
+
+  const floatingToastNode = toast ? (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-4 right-4 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-emerald-200 bg-zinc-900 px-4 py-3 text-xs font-medium text-white shadow-lg"
+    >
+      <CheckCircle2
+        className="h-4 w-4 text-emerald-400 shrink-0"
+        aria-hidden="true"
+      />
+      <span className="flex-1">{toast}</span>
+      <button
+        type="button"
+        onClick={() => setToast(null)}
+        aria-label="Fechar aviso"
+        className="rounded p-0.5 text-zinc-400 hover:text-white"
+      >
+        <X className="h-3.5 w-3.5" aria-hidden="true" />
+      </button>
+    </div>
+  ) : null;
+
+  if (isShowingTracking) {
+    return (
+      <>
+        <PublicTrackingPage
+          key={`tracking-${activeTrackingCode || 'search'}`}
+          initialCode={activeTrackingCode}
+          isAuthenticatedView={Boolean(currentUser)}
+          backButtonLabel={
+            currentUser ? 'Voltar ao Painel' : 'Voltar ao Início'
+          }
+          onBackToLanding={
+            currentUser
+              ? handleCloseAuthenticatedTracking
+              : handleBackToLandingFromTracking
+          }
+          onOpenLogin={
+            currentUser ? handleCloseAuthenticatedTracking : handleOpenLogin
+          }
+        />
+        <OfflineIndicator />
+        {floatingToastNode}
+      </>
+    );
+  }
+
+  if (activeStorefrontMerchantId) {
+    return (
+      <>
+        <PublicStorefrontPage
+          key={`storefront-${activeStorefrontMerchantId}`}
+          merchantId={activeStorefrontMerchantId}
+          initialProductId={storefrontInitialProductId}
+          currentUser={currentUser}
+          onCustomerAuthenticated={(profile) => {
+            writePersistedSession(profile);
+            setPreviewStorefrontMerchantId(activeStorefrontMerchantId);
+            setCurrentUser(profile);
+            void loadRoleWorkspaceData(profile, true);
+            showToast(`Cadastro vinculado! Bem-vindo(a), ${profile.name}.`);
+          }}
+          onOpenMyPurchases={() => {
+            if (typeof window !== 'undefined') {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('loja');
+              url.searchParams.delete('vitrine');
+              url.searchParams.delete('compra');
+              window.history.replaceState({}, '', url.toString());
+            }
+            setPreviewStorefrontMerchantId(null);
+            setPreviewEcommerceCatalog(false);
+            setMerchantWorkspaceTab('entregas');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          backButtonLabel={
+            currentUser
+              ? currentUser.personType === 'PF'
+                ? 'Ir para Minhas Compras'
+                : 'Voltar ao Painel do Lojista'
+              : 'Voltar ao RotaJusta'
+          }
+          onBackToRotaJusta={() => {
+            if (currentUser) {
+              if (typeof window !== 'undefined') {
+                const url = new URL(window.location.href);
+                url.searchParams.delete('loja');
+                url.searchParams.delete('vitrine');
+                url.searchParams.delete('compra');
+                window.history.replaceState({}, '', url.toString());
+              }
+              setPreviewStorefrontMerchantId(null);
+            } else {
+              handleBackToLandingFromStorefront();
+            }
+          }}
+          onOpenTracking={(code) => {
+            if (currentUser) {
+              setPreviewStorefrontMerchantId(null);
+              handleOpenAuthenticatedTracking(code);
+            } else {
+              handleOpenTracking(code);
+            }
+          }}
+          onOrderCreated={upsertOrderFromCheckout}
+          onOrderUpdated={upsertOrderFromCheckout}
+        />
+        <OfflineIndicator />
+        {floatingToastNode}
+      </>
+    );
+  }
+
+  if (isShowingEcommerce) {
+    return (
+      <>
+        <EcommerceCatalogPage
+          key="ecommerce-catalog"
+          initialSelection={ecommerceInitialSelection}
+          onClearInitialSelection={handleClearEcommerceInitialSelection}
+          currentUser={currentUser}
+          onCustomerAuthenticated={(profile) => {
+            writePersistedSession(profile);
+            setPreviewEcommerceCatalog(true);
+            setCurrentUser(profile);
+            void loadRoleWorkspaceData(profile, true);
+            showToast(`Cadastro vinculado! Bem-vindo(a), ${profile.name}.`);
+          }}
+          onOpenMyPurchases={() => {
+            if (typeof window !== 'undefined') {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('catalogo');
+              url.searchParams.delete('ofertas');
+              url.searchParams.delete('compra');
+              window.history.replaceState({}, '', url.toString());
+            }
+            setPreviewStorefrontMerchantId(null);
+            setPreviewEcommerceCatalog(false);
+            setMerchantWorkspaceTab('entregas');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onOrderCreated={upsertOrderFromCheckout}
+          onOrderUpdated={upsertOrderFromCheckout}
+          onBackToLanding={() => {
+            if (currentUser) {
+              if (typeof window !== 'undefined') {
+                const url = new URL(window.location.href);
+                url.searchParams.delete('catalogo');
+                url.searchParams.delete('ofertas');
+                url.searchParams.delete('compra');
+                window.history.replaceState({}, '', url.toString());
+              }
+              setPreviewEcommerceCatalog(false);
+            } else {
+              handleBackToLandingFromEcommerce();
+            }
+          }}
+          onOpenLogin={() => {
+            if (currentUser) {
+              setPreviewEcommerceCatalog(false);
+            } else {
+              handleOpenLogin();
+            }
+          }}
+          onOpenRegister={(choice) => {
+            if (currentUser) {
+              setPreviewEcommerceCatalog(false);
+            } else {
+              handleOpenRegister(choice);
+            }
+          }}
+          onOpenTracking={(code) => {
+            if (currentUser) {
+              setPreviewEcommerceCatalog(false);
+              if (code) handleOpenAuthenticatedTracking(code);
+            } else {
+              handleOpenTracking(code);
+            }
+          }}
+          onOpenStorefront={(merchantId, productId) => {
+            if (typeof window !== 'undefined') {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('catalogo');
+              url.searchParams.delete('ofertas');
+              url.searchParams.delete('compra');
+              url.searchParams.set('loja', merchantId);
+              window.history.replaceState({}, '', url.toString());
+            }
+            if (currentUser) {
+              setPreviewEcommerceCatalog(false);
+              setStorefrontInitialProductId(productId || null);
+              setPreviewStorefrontMerchantId(merchantId);
+            } else {
+              handleOpenStorefront(merchantId, productId);
+            }
+          }}
+        />
+        <OfflineIndicator />
+        {floatingToastNode}
+      </>
+    );
+  }
+
+  // Show Landing Page or Login / Signup gate when no user is logged into the session
   if (!currentUser) {
     return (
       <>
-        {unauthView === 'storefront' && storefrontMerchantId ? (
-          <PublicStorefrontPage
-            merchantId={storefrontMerchantId}
-            initialProductId={storefrontInitialProductId}
-            currentUser={currentUser}
-            onCustomerAuthenticated={(profile) => {
-              writePersistedSession(profile);
-              setPreviewStorefrontMerchantId(storefrontMerchantId);
-              setCurrentUser(profile);
-              void loadRoleWorkspaceData(profile, true);
-              showToast(`Cadastro vinculado! Bem-vindo(a), ${profile.name}.`);
-            }}
-            onOpenMyPurchases={() => {
-              setPreviewStorefrontMerchantId(null);
-              setPreviewEcommerceCatalog(false);
-              setMerchantWorkspaceTab('entregas');
-            }}
-            onOrderCreated={(createdOrder) => {
-              setOrders((prev) =>
-                prev.some((o) => o.id === createdOrder.id)
-                  ? prev
-                  : [createdOrder, ...prev]
-              );
-            }}
-            onBackToRotaJusta={handleBackToLandingFromStorefront}
-            onOpenTracking={(code) => handleOpenTracking(code)}
-          />
-        ) : unauthView === 'tracking' ? (
-          <PublicTrackingPage
-            initialCode={trackingCodeQuery}
-            onBackToLanding={handleBackToLandingFromTracking}
-            onOpenLogin={handleOpenLogin}
-          />
-        ) : unauthView === 'ecommerce' ? (
-          <EcommerceCatalogPage
-            initialSelection={ecommerceInitialSelection}
-            onClearInitialSelection={handleClearEcommerceInitialSelection}
-            currentUser={currentUser}
-            onCustomerAuthenticated={(profile) => {
-              writePersistedSession(profile);
-              setPreviewEcommerceCatalog(true);
-              setCurrentUser(profile);
-              void loadRoleWorkspaceData(profile, true);
-              showToast(`Cadastro vinculado! Bem-vindo(a), ${profile.name}.`);
-            }}
-            onOpenMyPurchases={() => {
-              setPreviewStorefrontMerchantId(null);
-              setPreviewEcommerceCatalog(false);
-              setMerchantWorkspaceTab('entregas');
-            }}
-            onOrderCreated={(createdOrder) => {
-              setOrders((prev) =>
-                prev.some((o) => o.id === createdOrder.id)
-                  ? prev.map((o) => (o.id === createdOrder.id ? createdOrder : o))
-                  : [createdOrder, ...prev]
-              );
-            }}
-            onBackToLanding={handleBackToLandingFromEcommerce}
-            onOpenLogin={handleOpenLogin}
-            onOpenRegister={handleOpenRegister}
-            onOpenTracking={handleOpenTracking}
-            onOpenStorefront={handleOpenStorefront}
-          />
-        ) : unauthView === 'landing' ? (
+        {unauthView === 'landing' ? (
           <LandingPage
             onlineCouriersCount={landingOnlineCouriersCount}
             isLoadingOnlineCount={isLoadingOnlineCount}
@@ -2585,162 +2815,7 @@ export default function App() {
             onActivationSuccess={handleVipActivationSuccess}
           />
         )}
-        {toast && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="fixed bottom-4 right-4 z-50 flex max-w-sm items-center gap-2.5 rounded-xl border border-emerald-200 bg-zinc-900 px-4 py-3 text-xs font-medium text-white shadow-lg"
-          >
-            <CheckCircle2
-              className="h-4 w-4 text-emerald-400 shrink-0"
-              aria-hidden="true"
-            />
-            <span className="flex-1">{toast}</span>
-            <button
-              type="button"
-              onClick={() => setToast(null)}
-              aria-label="Fechar aviso"
-              className="rounded p-0.5 text-zinc-400 hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </div>
-        )}
-      </>
-    );
-  }
-
-  if (previewTrackingCode) {
-    return (
-      <>
-        <PublicTrackingPage
-          initialCode={previewTrackingCode}
-          isAuthenticatedView
-          backButtonLabel="Voltar ao Painel"
-          onBackToLanding={handleCloseAuthenticatedTracking}
-          onOpenLogin={handleCloseAuthenticatedTracking}
-        />
-        <OfflineIndicator />
-      </>
-    );
-  }
-
-  if (previewStorefrontMerchantId) {
-    return (
-      <>
-        <PublicStorefrontPage
-          merchantId={previewStorefrontMerchantId}
-          currentUser={currentUser}
-          onCustomerAuthenticated={(profile) => {
-            writePersistedSession(profile);
-            setCurrentUser(profile);
-            void loadRoleWorkspaceData(profile, true);
-          }}
-          onOpenMyPurchases={() => {
-            if (typeof window !== 'undefined') {
-              const url = new URL(window.location.href);
-              url.searchParams.delete('loja');
-              url.searchParams.delete('vitrine');
-              window.history.replaceState({}, '', url.toString());
-            }
-            setPreviewStorefrontMerchantId(null);
-            setPreviewEcommerceCatalog(false);
-            setMerchantWorkspaceTab('entregas');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          backButtonLabel={
-            currentUser.personType === 'PF'
-              ? 'Ir para Minhas Compras'
-              : 'Voltar ao Painel do Lojista'
-          }
-          onBackToRotaJusta={() => {
-            if (typeof window !== 'undefined') {
-              const url = new URL(window.location.href);
-              url.searchParams.delete('loja');
-              url.searchParams.delete('vitrine');
-              window.history.replaceState({}, '', url.toString());
-            }
-            setPreviewStorefrontMerchantId(null);
-          }}
-          onOpenTracking={(code) => {
-            setPreviewStorefrontMerchantId(null);
-            handleOpenAuthenticatedTracking(code);
-          }}
-          onOrderCreated={(createdOrder) => {
-            if (
-              currentUser.role === 'admin' ||
-              matchesBuyerOrMerchantScope(createdOrder, currentUser)
-            ) {
-              setOrders((prev) =>
-                prev.some((o) => o.id === createdOrder.id)
-                  ? prev.map((o) => (o.id === createdOrder.id ? createdOrder : o))
-                  : [createdOrder, ...prev]
-              );
-            }
-          }}
-        />
-        <OfflineIndicator />
-      </>
-    );
-  }
-
-  if (previewEcommerceCatalog) {
-    return (
-      <>
-        <EcommerceCatalogPage
-          initialSelection={ecommerceInitialSelection}
-          onClearInitialSelection={handleClearEcommerceInitialSelection}
-          currentUser={currentUser}
-          onCustomerAuthenticated={(profile) => {
-            writePersistedSession(profile);
-            setCurrentUser(profile);
-            void loadRoleWorkspaceData(profile, true);
-          }}
-          onOpenMyPurchases={() => {
-            if (typeof window !== 'undefined') {
-              const url = new URL(window.location.href);
-              url.searchParams.delete('catalogo');
-              url.searchParams.delete('ofertas');
-              window.history.replaceState({}, '', url.toString());
-            }
-            setPreviewEcommerceCatalog(false);
-            setMerchantWorkspaceTab('entregas');
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }}
-          onBackToLanding={() => {
-            if (typeof window !== 'undefined') {
-              const url = new URL(window.location.href);
-              url.searchParams.delete('catalogo');
-              url.searchParams.delete('ofertas');
-              window.history.replaceState({}, '', url.toString());
-            }
-            setPreviewEcommerceCatalog(false);
-          }}
-          onOpenLogin={() => setPreviewEcommerceCatalog(false)}
-          onOpenRegister={() => setPreviewEcommerceCatalog(false)}
-          onOpenTracking={(code) => {
-            setPreviewEcommerceCatalog(false);
-            if (code) handleOpenAuthenticatedTracking(code);
-          }}
-          onOpenStorefront={(merchantId, productId) => {
-            setPreviewEcommerceCatalog(false);
-            setStorefrontInitialProductId(productId || null);
-            setPreviewStorefrontMerchantId(merchantId);
-          }}
-          onOrderCreated={(createdOrder) => {
-            if (
-              currentUser.role === 'admin' ||
-              matchesBuyerOrMerchantScope(createdOrder, currentUser)
-            ) {
-              setOrders((prev) =>
-                prev.some((o) => o.id === createdOrder.id)
-                  ? prev.map((o) => (o.id === createdOrder.id ? createdOrder : o))
-                  : [createdOrder, ...prev]
-              );
-            }
-          }}
-        />
-        <OfflineIndicator />
+        {floatingToastNode}
       </>
     );
   }

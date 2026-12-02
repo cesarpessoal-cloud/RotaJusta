@@ -48,7 +48,7 @@ import {
   StructuredAddressValue,
 } from '../utils/addressLookup';
 import { formatCpfMask, isValidCpf, onlyDigits } from '../utils/documentValidation';
-import { isValidEmail } from '../utils/emailValidation';
+import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
 import { calculateOsrmDistanceKmWithFallback } from '../utils/osrmRouting';
 import { formatPickupCode } from '../utils/pickupCode';
 import {
@@ -94,6 +94,7 @@ interface PublicStorefrontPageProps {
   backButtonLabel?: string;
   onOpenTracking: (orderCode: string) => void;
   onOrderCreated?: (order: Order) => void;
+  onOrderUpdated?: (order: Order) => void;
 }
 
 interface CartEntry {
@@ -111,14 +112,30 @@ export function PublicStorefrontPage({
   backButtonLabel = 'Voltar ao RotaJusta',
   onOpenTracking,
   onOrderCreated,
+  onOrderUpdated,
 }: PublicStorefrontPageProps) {
   const [storeData, setStoreData] = useState<PublicStorefrontData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const checkoutStorageKey = `rotajusta_storefront_checkout_v1:${merchantId}`;
+  const cartStorageKey = `rotajusta_storefront_cart_v1:${merchantId}`;
+
   const [searchQuery, setSearchQuery] = useState('');
   const [vehicleFilter, setVehicleFilter] = useState<'Todos' | VehicleType>('Todos');
-  const [cart, setCart] = useState<Record<string, CartEntry>>({});
+  const [cart, setCart] = useState<Record<string, CartEntry>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.sessionStorage.getItem(
+        `rotajusta_storefront_cart_v1:${merchantId}`
+      );
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as Record<string, CartEntry>;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  });
 
   // Authenticated buyer & Express Registration / Quick Login state
   const [authCustomer, setAuthCustomer] = useState<Profile | null>(
@@ -206,6 +223,83 @@ export function PublicStorefrontPage({
   // Completed Storefront Order state (Pix QR Code + Tracking)
   const [createdOrder, setCreatedOrder] = useState<Order | null>(null);
   const [isConfirmingPixSent, setIsConfirmingPixSent] = useState(false);
+  const [pixActionError, setPixActionError] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      if (Object.keys(cart).length > 0) {
+        window.sessionStorage.setItem(cartStorageKey, JSON.stringify(cart));
+      } else {
+        window.sessionStorage.removeItem(cartStorageKey);
+      }
+    } catch {
+      // Ignora erro de quota do sessionStorage
+    }
+  }, [cart, cartStorageKey]);
+
+  const syncCreatedOrderUrlAndStorage = useCallback(
+    (orderId: string | null) => {
+      if (typeof window === 'undefined') return;
+      try {
+        if (orderId) {
+          window.sessionStorage.setItem(
+            checkoutStorageKey,
+            JSON.stringify({ orderId })
+          );
+        } else {
+          window.sessionStorage.removeItem(checkoutStorageKey);
+        }
+      } catch {
+        // Ignora erro de sessionStorage
+      }
+      const url = new URL(window.location.href);
+      if (orderId) {
+        url.searchParams.set('compra', orderId);
+      } else {
+        url.searchParams.delete('compra');
+      }
+      window.history.replaceState({}, '', url.toString());
+    },
+    [checkoutStorageKey]
+  );
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    let active = true;
+    const urlOrderId =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('compra')?.trim() || ''
+        : '';
+    let storedOrderId = '';
+    if (!urlOrderId && typeof window !== 'undefined') {
+      try {
+        const raw = window.sessionStorage.getItem(checkoutStorageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { orderId?: string };
+          storedOrderId = (parsed?.orderId || '').trim();
+        }
+      } catch {
+        storedOrderId = '';
+      }
+    }
+    const targetOrderId = urlOrderId || storedOrderId;
+    if (!targetOrderId) return;
+
+    void fetchDeliveryByIdWithStops(targetOrderId)
+      .then((fresh) => {
+        if (!active || !fresh) return;
+        if (fresh.merchantId && fresh.merchantId !== merchantId) return;
+        setCreatedOrder(fresh);
+        syncCreatedOrderUrlAndStorage(fresh.id);
+        onOrderUpdated?.(fresh);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [merchantId, checkoutStorageKey, syncCreatedOrderUrlAndStorage, onOrderUpdated]);
 
   useEffect(() => {
     if (!createdOrder?.id || !isSupabaseConfigured) return;
@@ -224,15 +318,18 @@ export function PublicStorefrontPage({
           void fetchDeliveryByIdWithStops(orderId)
             .then((fresh) => {
               if (!fresh) return;
-              setCreatedOrder((prev) =>
-                prev
+              setCreatedOrder((prev) => {
+                const merged: Order = prev
                   ? {
                       ...fresh,
                       storefrontOrder: fresh.storefrontOrder || prev.storefrontOrder,
                       merchantPhone: fresh.merchantPhone || prev.merchantPhone,
+                      buyerEmail: fresh.buyerEmail || prev.buyerEmail,
                     }
-                  : fresh
-              );
+                  : fresh;
+                onOrderUpdated?.(merged);
+                return merged;
+              });
             })
             .catch(() => {});
         }
@@ -242,7 +339,7 @@ export function PublicStorefrontPage({
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [createdOrder?.id]);
+  }, [createdOrder?.id, onOrderUpdated]);
 
   // Real-time online couriers availability by vehicle category
   const [onlineCounts, setOnlineCounts] = useState<OnlineCourierCountsByVehicle>(
@@ -779,136 +876,148 @@ export function PublicStorefrontPage({
 
     const buyerName = (customerName || verifiedCustomer.name).trim();
     const buyerPhone = (customerPhone || verifiedCustomer.phone).trim();
-
-    const destCoords =
-      destAddr.lat !== undefined && destAddr.lng !== undefined
-        ? { lat: destAddr.lat, lng: destAddr.lng }
-        : await geocodePortoAlegreWithNominatim(
-            formattedDestAddress,
-            destNb,
-            'Porto Alegre'
-          );
-
-    const routeCheck = await calculateOsrmDistanceKmWithFallback(
-      { lat: pickupLocation.lat, lng: pickupLocation.lng },
-      { lat: destCoords.lat, lng: destCoords.lng }
+    const buyerEmail = normalizeEmail(
+      customerEmail || verifiedCustomer.email || ''
     );
-    const finalDistanceKm = routeCheck.distanceKm || calculatedDistanceKm;
-    const finalFreightPricing = calculatePricing(
-      'rapida',
-      finalDistanceKm,
-      1,
-      undefined,
-      effectiveVehicle
-    );
-    const finalGrandTotal = Number(
-      (productsSubtotal + finalFreightPricing.grossTotal).toFixed(2)
-    );
-
-    const storefrontOrder: StorefrontOrderSummary = {
-      items: cartItems.map((entry) => ({
-        productId: entry.product.id,
-        name: entry.product.name,
-        quantity: entry.quantity,
-        unitPrice: entry.product.price,
-        lineTotal: Number((entry.product.price * entry.quantity).toFixed(2)),
-      })),
-      productsSubtotal,
-      freightTotal: finalFreightPricing.grossTotal,
-      grandTotal: finalGrandTotal,
-      customerId: verifiedCustomer.id,
-      customerName: buyerName,
-      customerPhone: buyerPhone || undefined,
-    };
-
-    const isScheduledWithStore =
-      mustOfferScheduledFallback && deliveryArrangement === 'agendada_loja';
-    const noteCombined = [
-      destAddr.complement.trim(),
-      isScheduledWithStore ? 'Entrega agendada / Combinar com a loja' : '',
-      deliveryNote.trim(),
-    ]
-      .filter(Boolean)
-      .join(' · ');
-
-    const newOrderId = crypto.randomUUID();
-    const stopId = crypto.randomUUID();
-    const displayStoreName =
-      storeData.storefront.storeName ||
-      storeData.merchant.businessName ||
-      storeData.merchant.name;
-
-    const tomorrowDate = getTomorrowDateInputValue();
-    const cleanBuyerCpf = onlyDigits(
-      customerCpf || verifiedCustomer.documentNumber || verifiedCustomer.document || ''
-    );
-
-    const newOrder: Order = {
-      id: newOrderId,
-      code: formatPickupCode(newOrderId),
-      type: 'rapida',
-      requestedVehicle: effectiveVehicle,
-      flowDirection: 'enviar',
-      pickupSchedule: isScheduledWithStore
-        ? {
-            mode: 'agendada',
-            readyAt: `${tomorrowDate}T09:00`,
-            deadlineAt: `${tomorrowDate}T18:00`,
-          }
-        : { mode: 'imediata' },
-      merchantId: storeData.merchant.id,
-      merchantName: displayStoreName,
-      merchantPhone: storeData.merchant.phone,
-      buyerId: verifiedCustomer.id,
-      buyerCpf: cleanBuyerCpf || undefined,
-      buyerPhone: buyerPhone || undefined,
-      pickupAddress: pickupLocation.address,
-      pickupNeighborhood: pickupLocation.neighborhood,
-      pickupLat: pickupLocation.lat,
-      pickupLng: pickupLocation.lng,
-      destinationNeighborhood: destNb,
-      distanceKm: finalDistanceKm,
-      packageCount: 1,
-      storefrontOrder,
-      stops: [
-        {
-          id: stopId,
-          pickupCode: formatPickupCode(stopId),
-          sequence: 1,
-          address: formattedDestAddress,
-          neighborhood: destNb,
-          expectedRecipient: buyerName,
-          recipientNote: noteCombined,
-          lat: destCoords.lat,
-          lng: destCoords.lng,
-          delivered: false,
-        },
-      ],
-      grossTotal: finalFreightPricing.grossTotal,
-      standardPlatformFee: finalFreightPricing.standardPlatformFee,
-      basePayout: finalFreightPricing.basePayout,
-      status: 'Aguardando',
-      paymentMethod,
-      paymentStatus: 'pendente_pagamento',
-      financialStatus: 'aguardando_pagamento',
-      confirmationCode: generateConfirmationCode4Digits(),
-      storePayout: storefrontOrder.productsSubtotal,
-      courierSplitPayout: finalFreightPricing.basePayout,
-      platformCommission: finalFreightPricing.standardPlatformFee,
-      createdAt: new Date().toISOString(),
-    };
 
     setIsSubmitting(true);
     try {
+      const destCoords =
+        destAddr.lat !== undefined && destAddr.lng !== undefined
+          ? { lat: destAddr.lat, lng: destAddr.lng }
+          : await geocodePortoAlegreWithNominatim(
+              formattedDestAddress,
+              destNb,
+              'Porto Alegre'
+            );
+
+      const routeCheck = await calculateOsrmDistanceKmWithFallback(
+        { lat: pickupLocation.lat, lng: pickupLocation.lng },
+        { lat: destCoords.lat, lng: destCoords.lng }
+      );
+      const finalDistanceKm = routeCheck.distanceKm || calculatedDistanceKm;
+      const finalFreightPricing = calculatePricing(
+        'rapida',
+        finalDistanceKm,
+        1,
+        undefined,
+        effectiveVehicle
+      );
+      const finalGrandTotal = Number(
+        (productsSubtotal + finalFreightPricing.grossTotal).toFixed(2)
+      );
+
+      const storefrontOrder: StorefrontOrderSummary = {
+        items: cartItems.map((entry) => ({
+          productId: entry.product.id,
+          name: entry.product.name,
+          quantity: entry.quantity,
+          unitPrice: entry.product.price,
+          lineTotal: Number((entry.product.price * entry.quantity).toFixed(2)),
+        })),
+        productsSubtotal,
+        freightTotal: finalFreightPricing.grossTotal,
+        grandTotal: finalGrandTotal,
+        customerId: verifiedCustomer.id,
+        customerName: buyerName,
+        customerPhone: buyerPhone || undefined,
+        customerEmail: buyerEmail || undefined,
+      };
+
+      const isScheduledWithStore =
+        mustOfferScheduledFallback && deliveryArrangement === 'agendada_loja';
+      const noteCombined = [
+        destAddr.complement.trim(),
+        isScheduledWithStore ? 'Entrega agendada / Combinar com a loja' : '',
+        deliveryNote.trim(),
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      const newOrderId = crypto.randomUUID();
+      const stopId = crypto.randomUUID();
+      const displayStoreName =
+        storeData.storefront.storeName ||
+        storeData.merchant.businessName ||
+        storeData.merchant.name;
+
+      const tomorrowDate = getTomorrowDateInputValue();
+      const cleanBuyerCpf = onlyDigits(
+        customerCpf || verifiedCustomer.documentNumber || verifiedCustomer.document || ''
+      );
+
+      const newOrder: Order = {
+        id: newOrderId,
+        code: formatPickupCode(newOrderId),
+        type: 'rapida',
+        requestedVehicle: effectiveVehicle,
+        flowDirection: 'enviar',
+        pickupSchedule: isScheduledWithStore
+          ? {
+              mode: 'agendada',
+              readyAt: `${tomorrowDate}T09:00`,
+              deadlineAt: `${tomorrowDate}T18:00`,
+            }
+          : { mode: 'imediata' },
+        merchantId: storeData.merchant.id,
+        merchantName: displayStoreName,
+        merchantPhone: storeData.merchant.phone,
+        buyerId: verifiedCustomer.id,
+        buyerCpf: cleanBuyerCpf || undefined,
+        buyerPhone: buyerPhone || undefined,
+        buyerEmail: buyerEmail || undefined,
+        pickupAddress: pickupLocation.address,
+        pickupNeighborhood: pickupLocation.neighborhood,
+        pickupLat: pickupLocation.lat,
+        pickupLng: pickupLocation.lng,
+        destinationNeighborhood: destNb,
+        distanceKm: finalDistanceKm,
+        packageCount: 1,
+        storefrontOrder,
+        stops: [
+          {
+            id: stopId,
+            pickupCode: formatPickupCode(stopId),
+            sequence: 1,
+            address: formattedDestAddress,
+            neighborhood: destNb,
+            expectedRecipient: buyerName,
+            recipientNote: noteCombined,
+            lat: destCoords.lat,
+            lng: destCoords.lng,
+            delivered: false,
+          },
+        ],
+        grossTotal: finalFreightPricing.grossTotal,
+        standardPlatformFee: finalFreightPricing.standardPlatformFee,
+        basePayout: finalFreightPricing.basePayout,
+        status: 'Aguardando',
+        paymentMethod,
+        paymentStatus: 'pendente_pagamento',
+        financialStatus: 'aguardando_pagamento',
+        confirmationCode: generateConfirmationCode4Digits(),
+        storePayout: storefrontOrder.productsSubtotal,
+        courierSplitPayout: finalFreightPricing.basePayout,
+        platformCommission: finalFreightPricing.standardPlatformFee,
+        createdAt: new Date().toISOString(),
+      };
+
       const savedOrder = await createDeliveryInSupabase(newOrder);
       const enrichedOrder: Order = {
         ...savedOrder,
+        buyerId: savedOrder.buyerId || verifiedCustomer.id,
+        buyerCpf: savedOrder.buyerCpf || cleanBuyerCpf || undefined,
+        buyerPhone: savedOrder.buyerPhone || buyerPhone || undefined,
+        buyerEmail: savedOrder.buyerEmail || buyerEmail || undefined,
+        confirmationCode: savedOrder.confirmationCode || newOrder.confirmationCode,
         storefrontOrder: savedOrder.storefrontOrder || storefrontOrder,
         merchantPhone: storeData.merchant.phone,
       };
       setCreatedOrder(enrichedOrder);
+      syncCreatedOrderUrlAndStorage(enrichedOrder.id);
       setCart({});
       onOrderCreated?.(enrichedOrder);
+      onOrderUpdated?.(enrichedOrder);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       setCheckoutError(
@@ -924,19 +1033,32 @@ export function PublicStorefrontPage({
   const handleConfirmPixSent = async () => {
     if (!createdOrder) return;
     setIsConfirmingPixSent(true);
+    setPixActionError('');
     try {
       const updated = await updateDeliveryPaymentStatusInSupabase(
         createdOrder.id,
         'pago_lojista'
       );
-      setCreatedOrder((prev) =>
-        prev
-          ? {
-              ...updated,
-              storefrontOrder: prev.storefrontOrder,
-              merchantPhone: prev.merchantPhone,
-            }
-          : updated
+      const merged: Order = {
+        ...updated,
+        buyerId: updated.buyerId || createdOrder.buyerId,
+        buyerCpf: updated.buyerCpf || createdOrder.buyerCpf,
+        buyerPhone: updated.buyerPhone || createdOrder.buyerPhone,
+        buyerEmail: updated.buyerEmail || createdOrder.buyerEmail,
+        confirmationCode:
+          updated.confirmationCode || createdOrder.confirmationCode,
+        storefrontOrder: updated.storefrontOrder || createdOrder.storefrontOrder,
+        merchantPhone: updated.merchantPhone || createdOrder.merchantPhone,
+      };
+      setCreatedOrder(merged);
+      syncCreatedOrderUrlAndStorage(merged.id);
+      onOrderCreated?.(merged);
+      onOrderUpdated?.(merged);
+    } catch (err) {
+      setPixActionError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível confirmar o pagamento PIX no Supabase.'
       );
     } finally {
       setIsConfirmingPixSent(false);
@@ -1107,7 +1229,7 @@ export function PublicStorefrontPage({
                       </p>
                       {!isPaymentConfirmed && (
                         <p className="text-xs font-medium text-amber-800">
-                          Efetue o PIX abaixo para liberar automaticamente o disparo da entrega aos entregadores e revelar o código de 4 dígitos.
+                          Efetue o PIX abaixo para liberar automaticamente o disparo da entrega aos entregadores.
                         </p>
                       )}
                       {isScheduledOrder && (
@@ -1174,6 +1296,16 @@ export function PublicStorefrontPage({
                     </div>
                   )}
 
+                  {pixActionError && (
+                    <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
+                      <AlertTriangle
+                        className="h-4 w-4 text-red-600 shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <span>{pixActionError}</span>
+                    </div>
+                  )}
+
                   <PixQrCodeSettlement
                     orderCode={createdOrder.code}
                     amount={summary?.grandTotal ?? createdOrder.grossTotal}
@@ -1186,23 +1318,45 @@ export function PublicStorefrontPage({
                     confirmButtonLabel="Confirmar Pagamento Pix Enviado"
                   />
 
-                  {isPaymentConfirmed && createdOrder.confirmationCode ? (
-                    <div className="rounded-xl border-2 border-emerald-400 bg-emerald-50 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  {createdOrder.confirmationCode && (
+                    <div
+                      className={`rounded-xl border-2 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${
+                        isPaymentConfirmed
+                          ? 'border-emerald-400 bg-emerald-50'
+                          : 'border-amber-300 bg-amber-50/70'
+                      }`}
+                    >
                       <div className="space-y-1">
-                        <p className="text-xs font-extrabold uppercase tracking-wider text-emerald-950">
+                        <p
+                          className={`text-xs font-extrabold uppercase tracking-wider ${
+                            isPaymentConfirmed
+                              ? 'text-emerald-950'
+                              : 'text-amber-950'
+                          }`}
+                        >
                           CÓDIGO DE CONFIRMAÇÃO DE ENTREGA: {createdOrder.confirmationCode}
                         </p>
-                        <p className="text-xs text-emerald-900">
-                          Informe este código ao entregador somente no ato do recebimento para liberar o pagamento.
+                        <p
+                          className={`text-xs ${
+                            isPaymentConfirmed
+                              ? 'text-emerald-900'
+                              : 'text-amber-900'
+                          }`}
+                        >
+                          {isPaymentConfirmed
+                            ? 'Informe este código ao entregador somente no ato do recebimento para liberar o pagamento.'
+                            : 'Código já gerado e salvo! Após confirmar o PIX, o pedido será liberado aos entregadores e você informará este código ao receber.'}
                         </p>
                       </div>
-                      <span className="shrink-0 rounded-xl border-2 border-emerald-600 bg-white px-4 py-2 font-mono text-2xl font-black tracking-[0.28em] text-emerald-800 tabular-nums">
+                      <span
+                        className={`shrink-0 rounded-xl border-2 bg-white px-4 py-2 font-mono text-2xl font-black tracking-[0.28em] tabular-nums ${
+                          isPaymentConfirmed
+                            ? 'border-emerald-600 text-emerald-800'
+                            : 'border-amber-500 text-amber-900'
+                        }`}
+                      >
                         {createdOrder.confirmationCode}
                       </span>
-                    </div>
-                  ) : (
-                    <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs text-amber-950">
-                      O código de confirmação de 4 dígitos e a liberação automática da entrega serão exibidos aqui assim que o pagamento PIX for confirmado.
                     </div>
                   )}
 
@@ -1242,7 +1396,11 @@ export function PublicStorefrontPage({
 
                     <button
                       type="button"
-                      onClick={() => setCreatedOrder(null)}
+                      onClick={() => {
+                        setCreatedOrder(null);
+                        setPixActionError('');
+                        syncCreatedOrderUrlAndStorage(null);
+                      }}
                       className="min-h-[44px] rounded-lg border border-zinc-300 bg-white px-4 py-2.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 whitespace-nowrap"
                     >
                       Fazer Novo Pedido

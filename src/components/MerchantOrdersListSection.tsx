@@ -28,6 +28,7 @@ import {
 } from '../types';
 import { formatVehicleModelAndColor } from '../utils/courierIdentity';
 import { onlyDigits } from '../utils/documentValidation';
+import { normalizeEmail } from '../utils/emailValidation';
 import { formatPaymentMethodLabel } from '../utils/pix';
 import { formatPickupCode } from '../utils/pickupCode';
 import {
@@ -71,6 +72,7 @@ interface MerchantOrdersListSectionProps {
   isPfAccount: boolean;
   scopedOwnerId: string;
   scopedUserCpf?: string;
+  scopedUserEmail?: string;
   ordersScopeTab: 'em_curso' | 'finalizados';
   onChangeOrdersScopeTab: (tab: 'em_curso' | 'finalizados') => void;
   onResetStatusFilter: (status: 'Todos' | OrderStatus) => void;
@@ -119,6 +121,7 @@ export function MerchantOrdersListSection({
   isPfAccount,
   scopedOwnerId,
   scopedUserCpf,
+  scopedUserEmail,
   ordersScopeTab,
   onChangeOrdersScopeTab,
   onResetStatusFilter,
@@ -296,7 +299,13 @@ export function MerchantOrdersListSection({
                 (Boolean(scopedUserCpf) &&
                   Boolean(order.buyerCpf) &&
                   onlyDigits(order.buyerCpf || '') ===
-                    onlyDigits(scopedUserCpf || '')));
+                    onlyDigits(scopedUserCpf || '')) ||
+                (Boolean(scopedUserEmail) &&
+                  normalizeEmail(
+                    order.buyerEmail ||
+                      order.storefrontOrder?.customerEmail ||
+                      ''
+                  ) === normalizeEmail(scopedUserEmail || '')));
             const realTimeStageLabel = getRealTimeStageLabel(order);
             const isAwaitingStorefrontPix =
               Boolean(order.storefrontOrder) &&
@@ -414,31 +423,52 @@ export function MerchantOrdersListSection({
                       isAwaitingStorefrontPix && (
                         <p className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-950">
                           <span>
-                            Aguardando Pagamento PIX ({order.code}) — código de
-                            entrega liberado após confirmação em custódia
+                            Aguardando Pagamento PIX ({order.code}) — confirme o PIX para liberar aos entregadores
                           </span>
                         </p>
                       )}
 
-                    {isInProgress &&
-                      order.confirmationCode &&
-                      (!isBuyerPurchase || !isAwaitingStorefrontPix) && (
-                        <div className="inline-flex flex-col gap-0.5 rounded-xl border-2 border-emerald-400 bg-emerald-50 px-3 py-2 text-emerald-950 shadow-2xs">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-900">
-                              CÓDIGO DE CONFIRMAÇÃO DE ENTREGA:
-                            </span>
-                            <strong className="rounded-md bg-emerald-700 px-2.5 py-0.5 font-mono text-sm font-black tracking-[0.2em] text-white tabular-nums">
-                              {order.confirmationCode}
-                            </strong>
-                          </div>
-                          {isBuyerPurchase && (
-                            <span className="text-[11px] font-medium text-emerald-800">
-                              Informe ao entregador somente no ato do recebimento.
-                            </span>
-                          )}
+                    {isInProgress && order.confirmationCode && (
+                      <div
+                        className={`inline-flex flex-col gap-0.5 rounded-xl border-2 px-3 py-2 shadow-2xs ${
+                          isBuyerPurchase && isAwaitingStorefrontPix
+                            ? 'border-amber-300 bg-amber-50/70 text-amber-950'
+                            : 'border-emerald-400 bg-emerald-50 text-emerald-950'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`text-[11px] font-extrabold uppercase tracking-wide ${
+                              isBuyerPurchase && isAwaitingStorefrontPix
+                                ? 'text-amber-900'
+                                : 'text-emerald-900'
+                            }`}
+                          >
+                            CÓDIGO DE CONFIRMAÇÃO DE ENTREGA:
+                          </span>
+                          <strong
+                            className={`rounded-md px-2.5 py-0.5 font-mono text-sm font-black tracking-[0.2em] text-white tabular-nums ${
+                              isBuyerPurchase && isAwaitingStorefrontPix
+                                ? 'bg-amber-700'
+                                : 'bg-emerald-700'
+                            }`}
+                          >
+                            {order.confirmationCode}
+                          </strong>
                         </div>
-                      )}
+                        {isBuyerPurchase && (
+                          <span
+                            className={`text-[11px] font-medium ${
+                              isAwaitingStorefrontPix
+                                ? 'text-amber-900'
+                                : 'text-emerald-800'
+                            }`}
+                          >
+                            Informe ao entregador somente no ato do recebimento.
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     {isAssignedActive && order.courierQuickNotice && (
                       <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800">
@@ -809,6 +839,16 @@ export function MerchantOrdersListSection({
                             <span className="text-xs font-semibold text-zinc-900">
                               Código de Retirada
                             </span>
+                            {order.confirmationCode && (
+                              <div className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400 bg-emerald-50 px-2.5 py-1">
+                                <span className="text-[11px] font-bold uppercase text-emerald-900">
+                                  Código Confirmação (4 dígitos):
+                                </span>
+                                <strong className="font-mono text-sm font-black tracking-[0.18em] text-emerald-800 tabular-nums">
+                                  {order.confirmationCode}
+                                </strong>
+                              </div>
+                            )}
                           </div>
 
                           {(() => {

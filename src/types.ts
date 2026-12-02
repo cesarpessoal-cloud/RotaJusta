@@ -184,6 +184,7 @@ export interface StorefrontOrderSummary {
   customerId?: string;
   customerName: string;
   customerPhone?: string;
+  customerEmail?: string;
 }
 
 export type VipLeadStatus = 'pendente' | 'liberado' | 'ativado';
@@ -274,6 +275,7 @@ export interface Order {
   buyerId?: string;
   buyerCpf?: string;
   buyerPhone?: string;
+  buyerEmail?: string;
   merchantRatingAvg?: number;
   merchantRatingCount?: number;
   pickupAddress: string;

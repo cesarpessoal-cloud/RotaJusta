@@ -47,7 +47,7 @@ import {
 } from '../utils/addressLookup';
 import { BUSINESS_SEGMENT_PRESETS } from '../utils/businessSegments';
 import { formatCpfMask, isValidCpf, onlyDigits } from '../utils/documentValidation';
-import { isValidEmail } from '../utils/emailValidation';
+import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
 import { formatPickupCode } from '../utils/pickupCode';
 import { calculatePricing, formatBRL } from '../utils/pricing';
 import { getTomorrowDateInputValue } from '../utils/schedule';
@@ -86,6 +86,7 @@ interface EcommerceCatalogPageProps {
   onCustomerAuthenticated?: (profile: Profile) => void;
   onOpenMyPurchases?: () => void;
   onOrderCreated?: (order: Order) => void;
+  onOrderUpdated?: (order: Order) => void;
   onBackToLanding: () => void;
   onOpenLogin: () => void;
   onOpenRegister: (presetChoice: RegProfileChoice) => void;
@@ -100,12 +101,16 @@ export function EcommerceCatalogPage({
   onCustomerAuthenticated,
   onOpenMyPurchases,
   onOrderCreated,
+  onOrderUpdated,
   onBackToLanding,
   onOpenLogin,
   onOpenRegister,
   onOpenTracking,
   onOpenStorefront,
 }: EcommerceCatalogPageProps) {
+  const CATALOG_CHECKOUT_STORAGE_KEY = 'rotajusta_catalog_checkout_v1';
+  const CATALOG_CART_STORAGE_KEY = 'rotajusta_catalog_cart_v1';
+
   const [storefronts, setStorefronts] = useState<
     PublicActiveStorefrontListing[]
   >([]);
@@ -130,13 +135,36 @@ export function EcommerceCatalogPage({
     );
   const [isLoadingAvailability, setIsLoadingAvailability] = useState(true);
 
+  const initialCartSnapshot = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = window.sessionStorage.getItem('rotajusta_catalog_cart_v1');
+      if (!raw) return null;
+      return JSON.parse(raw) as {
+        merchantId?: string | null;
+        seedStore?: PublicActiveStorefrontListing | null;
+        cart?: Record<string, { product: StoreProduct; quantity: number }>;
+      };
+    } catch {
+      return null;
+    }
+  }, []);
+
   // Integrated Cart & Checkout
-  const [cartMerchantId, setCartMerchantId] = useState<string | null>(null);
+  const [cartMerchantId, setCartMerchantId] = useState<string | null>(
+    () => initialCartSnapshot?.merchantId || null
+  );
   const [cartSeedStore, setCartSeedStore] =
-    useState<PublicActiveStorefrontListing | null>(null);
+    useState<PublicActiveStorefrontListing | null>(
+      () => initialCartSnapshot?.seedStore || null
+    );
   const [cart, setCart] = useState<
     Record<string, { product: StoreProduct; quantity: number }>
-  >({});
+  >(() =>
+    initialCartSnapshot?.cart && typeof initialCartSnapshot.cart === 'object'
+      ? initialCartSnapshot.cart
+      : {}
+  );
   const [pendingStoreSwitch, setPendingStoreSwitch] = useState<{
     store: PublicActiveStorefrontListing;
     product: StoreProduct;
@@ -199,6 +227,98 @@ export function EcommerceCatalogPage({
   const [createdOrderStore, setCreatedOrderStore] =
     useState<PublicActiveStorefrontListing | null>(null);
   const [isConfirmingPix, setIsConfirmingPix] = useState(false);
+  const [pixActionError, setPixActionError] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      if (Object.keys(cart).length > 0 && cartMerchantId) {
+        window.sessionStorage.setItem(
+          CATALOG_CART_STORAGE_KEY,
+          JSON.stringify({
+            merchantId: cartMerchantId,
+            seedStore: cartSeedStore,
+            cart,
+          })
+        );
+      } else {
+        window.sessionStorage.removeItem(CATALOG_CART_STORAGE_KEY);
+      }
+    } catch {
+      // Ignora erro de quota do sessionStorage
+    }
+  }, [cart, cartMerchantId, cartSeedStore]);
+
+  const syncCatalogOrderUrlAndStorage = useCallback((orderId: string | null) => {
+    if (typeof window === 'undefined') return;
+    try {
+      if (orderId) {
+        window.sessionStorage.setItem(
+          CATALOG_CHECKOUT_STORAGE_KEY,
+          JSON.stringify({ orderId })
+        );
+      } else {
+        window.sessionStorage.removeItem(CATALOG_CHECKOUT_STORAGE_KEY);
+      }
+    } catch {
+      // Ignora erro de sessionStorage
+    }
+    const url = new URL(window.location.href);
+    if (orderId) {
+      url.searchParams.set('compra', orderId);
+    } else {
+      url.searchParams.delete('compra');
+    }
+    window.history.replaceState({}, '', url.toString());
+  }, []);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    let active = true;
+    const urlOrderId =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('compra')?.trim() || ''
+        : '';
+    let storedOrderId = '';
+    if (!urlOrderId && typeof window !== 'undefined') {
+      try {
+        const raw = window.sessionStorage.getItem(CATALOG_CHECKOUT_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { orderId?: string };
+          storedOrderId = (parsed?.orderId || '').trim();
+        }
+      } catch {
+        storedOrderId = '';
+      }
+    }
+    const targetOrderId = urlOrderId || storedOrderId;
+    if (!targetOrderId) return;
+
+    void fetchDeliveryByIdWithStops(targetOrderId)
+      .then((fresh) => {
+        if (!active || !fresh) return;
+        setCreatedOrder(fresh);
+        syncCatalogOrderUrlAndStorage(fresh.id);
+        onOrderUpdated?.(fresh);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [syncCatalogOrderUrlAndStorage, onOrderUpdated]);
+
+  useEffect(() => {
+    if (!createdOrder?.id || createdOrderStore || storefronts.length === 0) {
+      return;
+    }
+    const matched = storefronts.find(
+      (s) => s.merchantId === createdOrder.merchantId
+    );
+    if (matched) {
+      setCreatedOrderStore(matched);
+    }
+  }, [createdOrder?.id, createdOrder?.merchantId, createdOrderStore, storefronts]);
 
   useEffect(() => {
     if (!createdOrder?.id || !isSupabaseConfigured) return;
@@ -217,14 +337,17 @@ export function EcommerceCatalogPage({
           void fetchDeliveryByIdWithStops(orderId)
             .then((fresh) => {
               if (!fresh) return;
-              setCreatedOrder((prev) =>
-                prev
+              setCreatedOrder((prev) => {
+                const merged: Order = prev
                   ? {
                       ...fresh,
                       storefrontOrder: fresh.storefrontOrder || prev.storefrontOrder,
+                      buyerEmail: fresh.buyerEmail || prev.buyerEmail,
                     }
-                  : fresh
-              );
+                  : fresh;
+                onOrderUpdated?.(merged);
+                return merged;
+              });
             })
             .catch(() => {});
         }
@@ -234,7 +357,7 @@ export function EcommerceCatalogPage({
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [createdOrder?.id]);
+  }, [createdOrder?.id, onOrderUpdated]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -328,6 +451,8 @@ export function EcommerceCatalogPage({
     const { store, product } = initialSelection;
     setCreatedOrder(null);
     setCreatedOrderStore(null);
+    setPixActionError('');
+    syncCatalogOrderUrlAndStorage(null);
     setPendingStoreSwitch(null);
     setCheckoutError('');
     setCartMerchantId(store.merchantId);
@@ -586,8 +711,10 @@ export function EcommerceCatalogPage({
     product: StoreProduct
   ) => {
     setCheckoutError('');
+    setPixActionError('');
     setCreatedOrder(null);
     setCreatedOrderStore(null);
+    syncCatalogOrderUrlAndStorage(null);
 
     if (
       cartMerchantId &&
@@ -840,6 +967,9 @@ export function EcommerceCatalogPage({
 
     const buyerName = (customerName || verifiedCustomer.name).trim();
     const buyerPhone = (customerPhone || verifiedCustomer.phone).trim();
+    const buyerEmail = normalizeEmail(
+      customerEmail || verifiedCustomer.email || ''
+    );
 
     const destCoords =
       destAddr.lat !== undefined && destAddr.lng !== undefined
@@ -860,6 +990,7 @@ export function EcommerceCatalogPage({
       customerId: verifiedCustomer.id,
       customerName: buyerName,
       customerPhone: buyerPhone || undefined,
+      customerEmail: buyerEmail || undefined,
     };
 
     const isScheduledWithStore =
@@ -897,6 +1028,7 @@ export function EcommerceCatalogPage({
       buyerId: verifiedCustomer.id,
       buyerCpf: cleanBuyerCpf || undefined,
       buyerPhone: buyerPhone || undefined,
+      buyerEmail: buyerEmail || undefined,
       pickupAddress: activeCartStore.storeAddress,
       pickupNeighborhood: activeCartStore.neighborhood,
       pickupLat: activeCartStore.storeLat,
@@ -938,14 +1070,21 @@ export function EcommerceCatalogPage({
       const savedOrder = await createDeliveryInSupabase(newOrder);
       const enrichedOrder: Order = {
         ...savedOrder,
+        buyerId: savedOrder.buyerId || verifiedCustomer.id,
+        buyerCpf: savedOrder.buyerCpf || cleanBuyerCpf || undefined,
+        buyerPhone: savedOrder.buyerPhone || buyerPhone || undefined,
+        buyerEmail: savedOrder.buyerEmail || buyerEmail || undefined,
+        confirmationCode: savedOrder.confirmationCode || newOrder.confirmationCode,
         storefrontOrder: savedOrder.storefrontOrder || storefrontOrder,
       };
       setCreatedOrder(enrichedOrder);
       setCreatedOrderStore(activeCartStore);
+      syncCatalogOrderUrlAndStorage(enrichedOrder.id);
       setCart({});
       setCartMerchantId(null);
       setCartSeedStore(null);
       onOrderCreated?.(enrichedOrder);
+      onOrderUpdated?.(enrichedOrder);
       setPendingStoreSwitch(null);
       document
         .getElementById('catalogo-checkout-panel')
@@ -964,18 +1103,31 @@ export function EcommerceCatalogPage({
   const handleConfirmPixSent = async () => {
     if (!createdOrder) return;
     setIsConfirmingPix(true);
+    setPixActionError('');
     try {
       const updated = await updateDeliveryPaymentStatusInSupabase(
         createdOrder.id,
         'pago_lojista'
       );
-      setCreatedOrder((prev) =>
-        prev
-          ? {
-              ...updated,
-              storefrontOrder: prev.storefrontOrder,
-            }
-          : updated
+      const merged: Order = {
+        ...updated,
+        buyerId: updated.buyerId || createdOrder.buyerId,
+        buyerCpf: updated.buyerCpf || createdOrder.buyerCpf,
+        buyerPhone: updated.buyerPhone || createdOrder.buyerPhone,
+        buyerEmail: updated.buyerEmail || createdOrder.buyerEmail,
+        confirmationCode:
+          updated.confirmationCode || createdOrder.confirmationCode,
+        storefrontOrder: updated.storefrontOrder || createdOrder.storefrontOrder,
+      };
+      setCreatedOrder(merged);
+      syncCatalogOrderUrlAndStorage(merged.id);
+      onOrderCreated?.(merged);
+      onOrderUpdated?.(merged);
+    } catch (err) {
+      setPixActionError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível confirmar o pagamento PIX no Supabase.'
       );
     } finally {
       setIsConfirmingPix(false);
@@ -1017,23 +1169,36 @@ export function EcommerceCatalogPage({
               <span>Rastrear Pedido</span>
             </button>
 
-            <button
-              type="button"
-              onClick={onOpenLogin}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-400 bg-white px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-zinc-900 shadow-2xs transition-colors hover:border-zinc-500 hover:bg-zinc-100 whitespace-nowrap shrink-0"
-            >
-              <LogIn className="h-3.5 w-3.5 text-zinc-700 shrink-0" aria-hidden="true" />
-              <span>Entrar</span>
-            </button>
+            {authCustomer && onOpenMyPurchases ? (
+              <button
+                type="button"
+                onClick={onOpenMyPurchases}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-2xs transition-colors hover:bg-emerald-700 whitespace-nowrap shrink-0"
+              >
+                <ShoppingBag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Minhas Compras</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onOpenLogin}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-400 bg-white px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-zinc-900 shadow-2xs transition-colors hover:border-zinc-500 hover:bg-zinc-100 whitespace-nowrap shrink-0"
+                >
+                  <LogIn className="h-3.5 w-3.5 text-zinc-700 shrink-0" aria-hidden="true" />
+                  <span>Entrar</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => onOpenRegister('pf_solicitante')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-2xs transition-colors hover:bg-emerald-700 whitespace-nowrap shrink-0"
-            >
-              <UserPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>Cadastre-se</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenRegister('pf_solicitante')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-2xs transition-colors hover:bg-emerald-700 whitespace-nowrap shrink-0"
+                >
+                  <UserPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Cadastre-se</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -1549,6 +1714,16 @@ export function EcommerceCatalogPage({
                         </div>
                       )}
 
+                      {pixActionError && (
+                        <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-900">
+                          <AlertTriangle
+                            className="h-4 w-4 text-red-600 shrink-0 mt-0.5"
+                            aria-hidden="true"
+                          />
+                          <span>{pixActionError}</span>
+                        </div>
+                      )}
+
                       <PixQrCodeSettlement
                         orderCode={createdOrder.code}
                         amount={summary?.grandTotal ?? createdOrder.grossTotal}
@@ -1561,23 +1736,45 @@ export function EcommerceCatalogPage({
                         confirmButtonLabel="Confirmar Pagamento Pix Enviado"
                       />
 
-                      {isPaymentConfirmed && createdOrder.confirmationCode ? (
-                        <div className="rounded-lg border-2 border-emerald-400 bg-emerald-50 p-3 space-y-1 text-xs">
+                      {createdOrder.confirmationCode && (
+                        <div
+                          className={`rounded-lg border-2 p-3 space-y-1 text-xs ${
+                            isPaymentConfirmed
+                              ? 'border-emerald-400 bg-emerald-50'
+                              : 'border-amber-300 bg-amber-50/70'
+                          }`}
+                        >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-extrabold uppercase text-emerald-950">
+                            <span
+                              className={`font-extrabold uppercase ${
+                                isPaymentConfirmed
+                                  ? 'text-emerald-950'
+                                  : 'text-amber-950'
+                              }`}
+                            >
                               CÓDIGO DE CONFIRMAÇÃO DE ENTREGA:
                             </span>
-                            <span className="rounded-md border border-emerald-500 bg-white px-2.5 py-1 font-mono text-base font-black tracking-[0.22em] text-emerald-800">
+                            <span
+                              className={`rounded-md border bg-white px-2.5 py-1 font-mono text-base font-black tracking-[0.22em] ${
+                                isPaymentConfirmed
+                                  ? 'border-emerald-500 text-emerald-800'
+                                  : 'border-amber-500 text-amber-900'
+                              }`}
+                            >
                               {createdOrder.confirmationCode}
                             </span>
                           </div>
-                          <p className="text-[11px] text-emerald-900">
-                            Informe ao entregador somente no ato do recebimento para liberar o pagamento.
+                          <p
+                            className={`text-[11px] ${
+                              isPaymentConfirmed
+                                ? 'text-emerald-900'
+                                : 'text-amber-900'
+                            }`}
+                          >
+                            {isPaymentConfirmed
+                              ? 'Informe ao entregador somente no ato do recebimento para liberar o pagamento.'
+                              : 'Código gerado e salvo! Confirme o PIX para liberar a entrega aos entregadores e informe este código ao receber.'}
                           </p>
-                        </div>
-                      ) : (
-                        <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-950">
-                          A entrega será liberada aos entregadores e o código de 4 dígitos aparecerá aqui após confirmar o PIX.
                         </div>
                       )}
 
@@ -1607,6 +1804,8 @@ export function EcommerceCatalogPage({
                           onClick={() => {
                             setCreatedOrder(null);
                             setCreatedOrderStore(null);
+                            setPixActionError('');
+                            syncCatalogOrderUrlAndStorage(null);
                           }}
                           className="min-h-[38px] w-full rounded-xl border border-zinc-300 bg-white px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-50"
                         >

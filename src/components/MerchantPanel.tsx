@@ -36,6 +36,7 @@ import {
 } from '../utils/addressLookup';
 import { calculateOsrmDistanceKmWithFallback } from '../utils/osrmRouting';
 import { onlyDigits } from '../utils/documentValidation';
+import { normalizeEmail } from '../utils/emailValidation';
 import { generateConfirmationCode4Digits } from '../lib/supabaseService';
 import { AddressAutocompleteFields } from './AddressAutocompleteFields';
 import {
@@ -393,19 +394,67 @@ export function MerchantPanel({
       activeMerchant?.document ||
       ''
   );
+  const scopedUserEmail = normalizeEmail(
+    lockedMerchant?.email || activeMerchant?.email || ''
+  );
+
+  const readDismissedSaleIds = (ownerId: string): Set<string> => {
+    if (typeof window === 'undefined' || !ownerId) return new Set();
+    try {
+      const raw = window.sessionStorage.getItem(
+        `rotajusta_dismissed_sales_v1:${ownerId}`
+      );
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+    } catch {
+      return new Set();
+    }
+  };
+
+  const persistDismissedSaleId = (ownerId: string, orderId: string) => {
+    if (typeof window === 'undefined' || !ownerId || !orderId) return;
+    try {
+      const current = readDismissedSaleIds(ownerId);
+      current.add(orderId);
+      window.sessionStorage.setItem(
+        `rotajusta_dismissed_sales_v1:${ownerId}`,
+        JSON.stringify(Array.from(current))
+      );
+    } catch {
+      // Ignora falha de sessionStorage
+    }
+  };
+
   const scopedOrders = useMemo(() => {
-    if (!scopedOwnerId && !scopedUserCpf) return [];
-    return orders.filter(
-      (order) =>
-        (scopedOwnerId &&
-          (order.merchantId === scopedOwnerId ||
-            order.buyerId === scopedOwnerId ||
-            order.storefrontOrder?.customerId === scopedOwnerId)) ||
-        (scopedUserCpf &&
-          Boolean(order.buyerCpf) &&
-          onlyDigits(order.buyerCpf || '') === scopedUserCpf)
-    );
-  }, [orders, scopedOwnerId, scopedUserCpf]);
+    if (!scopedOwnerId && !scopedUserCpf && !scopedUserEmail) return [];
+    return orders.filter((order) => {
+      if (
+        scopedOwnerId &&
+        (order.merchantId === scopedOwnerId ||
+          order.buyerId === scopedOwnerId ||
+          order.storefrontOrder?.customerId === scopedOwnerId)
+      ) {
+        return true;
+      }
+      if (
+        scopedUserCpf &&
+        order.buyerCpf &&
+        onlyDigits(order.buyerCpf) === scopedUserCpf
+      ) {
+        return true;
+      }
+      if (scopedUserEmail) {
+        const orderEmail = normalizeEmail(
+          order.buyerEmail || order.storefrontOrder?.customerEmail || ''
+        );
+        if (orderEmail && orderEmail === scopedUserEmail) {
+          return true;
+        }
+      }
+      return false;
+    });
+  }, [orders, scopedOwnerId, scopedUserCpf, scopedUserEmail]);
 
   useEffect(() => {
     if (!scopedOwnerId) return;
@@ -421,8 +470,9 @@ export function MerchantPanel({
       return;
     }
 
+    const dismissedIds = readDismissedSaleIds(scopedOwnerId);
     const newlyArrivedSales = storeSales.filter(
-      (o) => !seenStorefrontSaleIdsRef.current.has(o.id)
+      (o) => !seenStorefrontSaleIdsRef.current.has(o.id) && !dismissedIds.has(o.id)
     );
     if (newlyArrivedSales.length === 0) return;
 
@@ -1247,6 +1297,7 @@ export function MerchantPanel({
       buyerPhone: isPfAccount
         ? lockedMerchant?.phone || activeMerchant?.phone || undefined
         : undefined,
+      buyerEmail: isPfAccount ? scopedUserEmail || undefined : undefined,
       merchantName:
         lockedMerchant?.businessName ||
         lockedMerchant?.name ||
@@ -1550,7 +1601,10 @@ export function MerchantPanel({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setNewSaleAlertOrder(null)}
+                  onClick={() => {
+                    persistDismissedSaleId(scopedOwnerId, newSaleAlertOrder.id);
+                    setNewSaleAlertOrder(null);
+                  }}
                   className="rounded-xl border border-white/40 bg-white/15 px-3 py-2 text-xs font-semibold text-white hover:bg-white/25"
                 >
                   Ciente
@@ -1565,6 +1619,7 @@ export function MerchantPanel({
             isPfAccount={isPfAccount}
             scopedOwnerId={scopedOwnerId}
             scopedUserCpf={scopedUserCpf}
+            scopedUserEmail={scopedUserEmail}
             ordersScopeTab={ordersScopeTab}
             onChangeOrdersScopeTab={setOrdersScopeTab}
             onResetStatusFilter={setStatusFilter}
