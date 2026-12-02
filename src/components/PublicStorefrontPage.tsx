@@ -1037,7 +1037,9 @@ export function PublicStorefrontPage({
     try {
       const updated = await updateDeliveryPaymentStatusInSupabase(
         createdOrder.id,
-        'pago_lojista'
+        'pago_lojista',
+        undefined,
+        createdOrder
       );
       const merged: Order = {
         ...updated,

@@ -88,20 +88,35 @@ export function isCourierQuickNoticeType(
   );
 }
 
-export function isOrderInProgress(status: OrderStatus): boolean {
+export function isOrderFinished(status: OrderStatus | string): boolean {
+  const normalized = String(status || '').toLowerCase().trim();
   return (
-    status === 'Aguardando' ||
-    status === 'Em Rota' ||
-    status === 'Coletado / Retirado'
+    normalized === 'entregue' ||
+    normalized === 'finalizado' ||
+    normalized === 'finalizada' ||
+    normalized === 'concluido' ||
+    normalized === 'concluído' ||
+    normalized === 'concluida' ||
+    normalized === 'concluída' ||
+    normalized === 'cancelado' ||
+    normalized === 'cancelada' ||
+    normalized === 'cancelled'
   );
 }
 
-export function isOrderFinished(status: OrderStatus): boolean {
-  return status === 'Entregue' || status === 'Cancelado';
+export function isOrderInProgress(status: OrderStatus | string): boolean {
+  return !isOrderFinished(status);
 }
 
-export function isOrderAssignedActive(status: OrderStatus): boolean {
-  return status === 'Em Rota' || status === 'Coletado / Retirado';
+export function isOrderAssignedActive(status: OrderStatus | string): boolean {
+  if (isOrderFinished(status)) return false;
+  const normalized = String(status || '').toLowerCase().trim();
+  return (
+    normalized !== 'aguardando' &&
+    normalized !== 'disponivel' &&
+    normalized !== 'disponível' &&
+    normalized !== 'pendente'
+  );
 }
 
 export function getRealTimeStageLabel(order: Order): string {

@@ -59,6 +59,7 @@ import {
   fetchWaitingDeliveries,
   mapDbStatusToApproval,
   markArrivedAtDeliveryInSupabase,
+  phonesMatch,
   releaseVipAccessInSupabase,
   revalidateSessionProfileInSupabase,
   saveMerchantFleetVehiclesInSupabase,
@@ -142,7 +143,12 @@ function matchesBuyerOrMerchantScope(order: Order, user: Profile): boolean {
   const orderEmail = normalizeEmail(
     order.buyerEmail || order.storefrontOrder?.customerEmail || ''
   );
-  return Boolean(userEmail && orderEmail && userEmail === orderEmail);
+  if (userEmail && orderEmail && userEmail === orderEmail) {
+    return true;
+  }
+  const orderPhone =
+    order.buyerPhone || order.storefrontOrder?.customerPhone || '';
+  return phonesMatch(orderPhone, user.phone);
 }
 
 function getInitialTrackingCodeFromUrl(): string {
@@ -334,6 +340,10 @@ export default function App() {
   const previousOfferIdsRef = useRef<Set<string>>(new Set());
   const offerWatcherInitializedKeyRef = useRef<string>('');
   const didBootstrapRestoredSessionRef = useRef<boolean>(false);
+  const recentCheckoutOrdersRef = useRef<
+    Map<string, { order: Order; savedAt: number }>
+  >(new Map());
+  const workspaceLoadSeqRef = useRef<number>(0);
 
   useEffect(() => {
     currentUserRef.current = currentUser;
@@ -603,7 +613,8 @@ export default function App() {
             (!rowStatus ||
               rowStatus === 'disponivel' ||
               rowStatus === 'disponível' ||
-              rowStatus === 'aguardando') &&
+              rowStatus === 'aguardando' ||
+              rowStatus === 'pendente') &&
             !row.driver_id;
 
           // Aguarda brevemente as paradas (delivery_stops) serem gravadas logo após deliveries
@@ -682,7 +693,8 @@ export default function App() {
             (!rowStatus ||
               rowStatus === 'disponivel' ||
               rowStatus === 'disponível' ||
-              rowStatus === 'aguardando') &&
+              rowStatus === 'aguardando' ||
+              rowStatus === 'pendente') &&
             !row.driver_id;
 
           window.setTimeout(async () => {
@@ -697,15 +709,47 @@ export default function App() {
               );
               if (!rawUpdated) return;
 
+              const previousOrder = ordersRef.current.find(
+                (o) => o.id === rawUpdated.id
+              );
+              let updatedOrder: Order = previousOrder
+                ? {
+                    ...rawUpdated,
+                    merchantId:
+                      rawUpdated.merchantId || previousOrder.merchantId,
+                    merchantName:
+                      rawUpdated.merchantName &&
+                      rawUpdated.merchantName !== 'Lojista Porto Alegre'
+                        ? rawUpdated.merchantName
+                        : previousOrder.merchantName,
+                    merchantPhone:
+                      rawUpdated.merchantPhone || previousOrder.merchantPhone,
+                    buyerId: rawUpdated.buyerId || previousOrder.buyerId,
+                    buyerCpf: rawUpdated.buyerCpf || previousOrder.buyerCpf,
+                    buyerPhone:
+                      rawUpdated.buyerPhone || previousOrder.buyerPhone,
+                    buyerEmail:
+                      rawUpdated.buyerEmail || previousOrder.buyerEmail,
+                    confirmationCode:
+                      rawUpdated.confirmationCode ||
+                      previousOrder.confirmationCode,
+                    storefrontOrder:
+                      rawUpdated.storefrontOrder ||
+                      previousOrder.storefrontOrder,
+                    storePayout:
+                      rawUpdated.storePayout || previousOrder.storePayout,
+                  }
+                : rawUpdated;
+
               const activeUser = currentUserRef.current;
               if (
                 activeUser?.role === 'lojista' &&
-                !matchesBuyerOrMerchantScope(rawUpdated, activeUser)
+                !previousOrder &&
+                !matchesBuyerOrMerchantScope(updatedOrder, activeUser)
               ) {
                 return;
               }
 
-              let updatedOrder = rawUpdated;
               if (
                 isOrderAssignedActive(updatedOrder.status) &&
                 !updatedOrder.merchantPhone &&
@@ -723,9 +767,6 @@ export default function App() {
                 }
               }
 
-              const previousOrder = ordersRef.current.find(
-                (o) => o.id === updatedOrder.id
-              );
               const prevNotice = previousOrder?.courierQuickNotice;
               const nextNotice = updatedOrder.courierQuickNotice;
               const isNewQuickNotice = Boolean(
@@ -939,6 +980,7 @@ export default function App() {
         return;
       }
 
+      const reqSeq = ++workspaceLoadSeqRef.current;
       if (!silent) {
         setIsLoading(true);
       }
@@ -956,6 +998,8 @@ export default function App() {
             fetchAllDeliveries(allProfiles),
             fetchWaitingDeliveries(allProfiles),
           ]);
+
+          if (workspaceLoadSeqRef.current !== reqSeq) return;
 
           setProfiles(allProfiles);
           setApprovedCouriers(couriers);
@@ -992,20 +1036,33 @@ export default function App() {
                 user.id,
                 undefined,
                 userCpf || undefined,
-                normalizeEmail(user.email || '') || undefined
+                normalizeEmail(user.email || '') || undefined,
+                user.phone || undefined
               ),
             ]);
+
+          if (workspaceLoadSeqRef.current !== reqSeq) return;
+
           const couriers = directory.filter(
             (p) =>
               (p.role === 'entregador' || p.role === 'motorista') &&
               p.approvalStatus === 'Aprovado'
           );
           const profileMap = new Map(directory.map((p) => [p.id, p] as const));
-          const enriched = merchantOrders.map((ord) => {
+          const nowTs = Date.now();
+          for (const [key, entry] of recentCheckoutOrdersRef.current.entries()) {
+            if (nowTs - entry.savedAt > 120000) {
+              recentCheckoutOrdersRef.current.delete(key);
+            }
+          }
+
+          const enrichedById = new Map<string, Order>();
+          for (const ord of merchantOrders) {
             const driver = ord.assignedCourierId
               ? profileMap.get(ord.assignedCourierId)
               : undefined;
-            return driver
+            const recentEntry = recentCheckoutOrdersRef.current.get(ord.id)?.order;
+            const withDriver = driver
               ? {
                   ...ord,
                   assignedCourierAvatarUrl:
@@ -1028,7 +1085,53 @@ export default function App() {
                     ord.assignedCourierRatingCount ?? driver.ratingCount,
                 }
               : ord;
-          });
+
+            enrichedById.set(
+              ord.id,
+              recentEntry
+                ? {
+                    ...withDriver,
+                    buyerId: withDriver.buyerId || recentEntry.buyerId,
+                    buyerCpf: withDriver.buyerCpf || recentEntry.buyerCpf,
+                    buyerPhone: withDriver.buyerPhone || recentEntry.buyerPhone,
+                    buyerEmail: withDriver.buyerEmail || recentEntry.buyerEmail,
+                    confirmationCode:
+                      withDriver.confirmationCode ||
+                      recentEntry.confirmationCode,
+                    storefrontOrder:
+                      withDriver.storefrontOrder || recentEntry.storefrontOrder,
+                    paymentStatus:
+                      withDriver.paymentStatus === 'pendente_pagamento' &&
+                      recentEntry.paymentStatus &&
+                      recentEntry.paymentStatus !== 'pendente_pagamento'
+                        ? recentEntry.paymentStatus
+                        : withDriver.paymentStatus,
+                    financialStatus:
+                      (!withDriver.financialStatus ||
+                        withDriver.financialStatus === 'aguardando_pagamento') &&
+                      recentEntry.financialStatus &&
+                      recentEntry.financialStatus !== 'aguardando_pagamento'
+                        ? recentEntry.financialStatus
+                        : withDriver.financialStatus,
+                  }
+                : withDriver
+            );
+          }
+
+          for (const { order: recentOrder } of recentCheckoutOrdersRef.current.values()) {
+            if (
+              !enrichedById.has(recentOrder.id) &&
+              matchesBuyerOrMerchantScope(recentOrder, user)
+            ) {
+              enrichedById.set(recentOrder.id, recentOrder);
+            }
+          }
+
+          const enriched = Array.from(enrichedById.values()).sort(
+            (a, b) =>
+              new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+
           setProfiles(directory);
           setApprovedCouriers(couriers);
           setOrders(enriched);
@@ -1203,6 +1306,17 @@ export default function App() {
   };
 
   const upsertOrderFromCheckout = useCallback((targetOrder: Order) => {
+    const nowTs = Date.now();
+    for (const [key, entry] of recentCheckoutOrdersRef.current.entries()) {
+      if (nowTs - entry.savedAt > 120000) {
+        recentCheckoutOrdersRef.current.delete(key);
+      }
+    }
+    recentCheckoutOrdersRef.current.set(targetOrder.id, {
+      order: targetOrder,
+      savedAt: nowTs,
+    });
+
     const activeUser = currentUserRef.current;
     const shouldTrackInOrders =
       !activeUser ||
@@ -1900,6 +2014,7 @@ export default function App() {
           profilesRef.current.length > 0
             ? profilesRef.current
             : approvedCouriersRef.current,
+        fallbackOrder: targetOrder,
       });
 
       setOrders((prev) =>
@@ -1944,6 +2059,7 @@ export default function App() {
           profilesRef.current.length > 0
             ? profilesRef.current
             : approvedCouriersRef.current,
+        fallbackOrder: targetOrder,
       });
 
       setOrders((prev) =>
@@ -2042,6 +2158,7 @@ export default function App() {
           profilesRef.current.length > 0
             ? profilesRef.current
             : approvedCouriersRef.current,
+        fallbackOrder: targetOrder,
       });
 
       setOrders((prev) =>
@@ -2303,7 +2420,8 @@ export default function App() {
       const updatedOrder = await updateDeliveryPaymentStatusInSupabase(
         orderId,
         'pago_lojista',
-        knownProfiles
+        knownProfiles,
+        targetOrder
       );
       setOrders((prev) =>
         prev.map((o) => (o.id === orderId ? updatedOrder : o))
@@ -2323,11 +2441,13 @@ export default function App() {
   const handleMarkAdminRepasseDone = async (orderId: string) => {
     if (currentUser?.role !== 'admin') return;
     const knownProfiles = profiles.length > 0 ? profiles : approvedCouriers;
+    const targetOrder = orders.find((o) => o.id === orderId);
     try {
       const updatedOrder = await updateDeliveryPaymentStatusInSupabase(
         orderId,
         'repassado',
-        knownProfiles
+        knownProfiles,
+        targetOrder
       );
       setOrders((prev) =>
         prev.map((o) => (o.id === orderId ? updatedOrder : o))
@@ -2407,7 +2527,8 @@ export default function App() {
       const updatedOrder = await updateDeliveryPaymentStatusInSupabase(
         orderId,
         'repassado',
-        knownProfiles
+        knownProfiles,
+        targetOrder
       );
       setOrders((prev) =>
         prev.map((o) => (o.id === orderId ? updatedOrder : o))
@@ -2637,6 +2758,9 @@ export default function App() {
             setPreviewStorefrontMerchantId(null);
             setPreviewEcommerceCatalog(false);
             setMerchantWorkspaceTab('entregas');
+            if (currentUserRef.current) {
+              void loadRoleWorkspaceData(currentUserRef.current, true);
+            }
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           backButtonLabel={
@@ -2703,6 +2827,9 @@ export default function App() {
             setPreviewStorefrontMerchantId(null);
             setPreviewEcommerceCatalog(false);
             setMerchantWorkspaceTab('entregas');
+            if (currentUserRef.current) {
+              void loadRoleWorkspaceData(currentUserRef.current, true);
+            }
             window.scrollTo({ top: 0, behavior: 'smooth' });
           }}
           onOrderCreated={upsertOrderFromCheckout}

@@ -127,10 +127,14 @@ interface DbRatingRow {
 interface DbDeliveryRow {
   id: string;
   profile_id?: string | null;
+  user_id?: string | null;
   merchant_id?: string | null;
   seller_id?: string | null;
   requester_id?: string | null;
   buyer_id?: string | null;
+  cliente_id?: string | null;
+  customer_id?: string | null;
+  client_id?: string | null;
   buyer_cpf?: string | null;
   buyer_phone?: string | null;
   buyer_email?: string | null;
@@ -234,6 +238,32 @@ function normalizeFinancialCustodyStatus(
   return 'aguardando_pagamento';
 }
 
+export function normalizePhoneDigitsForComparison(
+  raw?: string | null
+): string {
+  const digits = onlyDigits(raw || '');
+  if (!digits) return '';
+  if ((digits.length === 12 || digits.length === 13) && digits.startsWith('55')) {
+    return digits.slice(2);
+  }
+  return digits;
+}
+
+export function phonesMatch(
+  a?: string | null,
+  b?: string | null
+): boolean {
+  const dA = normalizePhoneDigitsForComparison(a);
+  const dB = normalizePhoneDigitsForComparison(b);
+  if (!dA || !dB || dA.length < 8 || dB.length < 8) return false;
+  return dA === dB;
+}
+
+function quotePostgrestOrValue(raw: string): string {
+  const escaped = raw.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return `"${escaped}"`;
+}
+
 function replaceOrAppendSourceTag(
   rawSource: string,
   pattern: RegExp,
@@ -241,6 +271,111 @@ function replaceOrAppendSourceTag(
 ): string {
   const stripped = rawSource.replace(pattern, '').replace(/\s+/g, ' ').trim();
   return `${stripped} ${nextTag}`.trim();
+}
+
+function ensureEssentialSourceTags(
+  rawSource: string,
+  fallbackOrder?: Order
+): string {
+  const trimmedRaw = (rawSource || '').trim();
+  const baseName =
+    trimmedRaw || fallbackOrder?.merchantName?.trim() || 'Lojista Porto Alegre';
+  if (!fallbackOrder) return baseName;
+
+  let next = baseName;
+  const cleanMerchantId = String(fallbackOrder.merchantId || '').trim();
+  if (
+    cleanMerchantId &&
+    cleanMerchantId !== 'lojista-supabase' &&
+    !/\[UID:[^\]]+\]/.test(next)
+  ) {
+    next = `${next} [UID:${cleanMerchantId}]`;
+  }
+  if (
+    fallbackOrder.flowDirection &&
+    !/\[DIR:(?:enviar|receber)\]/.test(next)
+  ) {
+    next = `${next} [DIR:${fallbackOrder.flowDirection}]`;
+  }
+  if (
+    fallbackOrder.requestedVehicle &&
+    !/\[VEH:(?:bike|moto|carro|utilitario)\]/i.test(next)
+  ) {
+    const vTag = encodeVehicleTag(fallbackOrder.requestedVehicle);
+    if (vTag) next = `${next} [VEH:${vTag}]`;
+  }
+  if (fallbackOrder.storefrontOrder && !/\[VORD:[^\]]*\]/.test(next)) {
+    next = `${next} ${encodeStorefrontOrderTag(fallbackOrder.storefrontOrder)}`;
+  }
+  const cleanCustId = String(
+    fallbackOrder.storefrontOrder?.customerId || ''
+  ).trim();
+  if (cleanCustId && !/\[CUST:[^\]]+\]/.test(next)) {
+    next = `${next} [CUST:${cleanCustId}]`;
+  }
+  const cleanBuyerId = String(
+    fallbackOrder.buyerId || fallbackOrder.storefrontOrder?.customerId || ''
+  ).trim();
+  if (cleanBuyerId && !/\[BUYER:[^\]]+\]/.test(next)) {
+    next = `${next} [BUYER:${cleanBuyerId}]`;
+  }
+  const cleanBuyerCpf = onlyDigits(fallbackOrder.buyerCpf || '');
+  if (cleanBuyerCpf && !/\[BCPF:[^\]]+\]/.test(next)) {
+    next = `${next} [BCPF:${cleanBuyerCpf}]`;
+  }
+  const cleanBuyerPhone = String(
+    fallbackOrder.buyerPhone || fallbackOrder.storefrontOrder?.customerPhone || ''
+  ).trim();
+  if (cleanBuyerPhone && !/\[BPHONE:[^\]]+\]/.test(next)) {
+    next = `${next} [BPHONE:${encodeURIComponent(cleanBuyerPhone)}]`;
+  }
+  const cleanBuyerEmail = normalizeEmail(
+    fallbackOrder.buyerEmail || fallbackOrder.storefrontOrder?.customerEmail || ''
+  );
+  if (cleanBuyerEmail && !/\[BEMAIL:[^\]]+\]/.test(next)) {
+    next = `${next} [BEMAIL:${encodeURIComponent(cleanBuyerEmail)}]`;
+  }
+  if (
+    fallbackOrder.confirmationCode &&
+    /^\d{4}$/.test(fallbackOrder.confirmationCode) &&
+    !/\[CODE:\d{4}\]/.test(next)
+  ) {
+    next = `${next} [CODE:${fallbackOrder.confirmationCode}]`;
+  }
+  if (
+    fallbackOrder.paymentMethod === 'pix_plataforma' &&
+    !next.includes('[PIX:plataforma]')
+  ) {
+    next = `${next} [PIX:plataforma]`;
+  }
+
+  return next.replace(/\s+/g, ' ').trim();
+}
+
+function mergeOrderMetadataFallback(
+  normalized: Order,
+  fallbackOrder?: Order
+): Order {
+  if (!fallbackOrder) return normalized;
+  return {
+    ...normalized,
+    merchantId: normalized.merchantId || fallbackOrder.merchantId,
+    merchantName:
+      normalized.merchantName &&
+      normalized.merchantName !== 'Lojista Porto Alegre'
+        ? normalized.merchantName
+        : fallbackOrder.merchantName || normalized.merchantName,
+    merchantPhone: normalized.merchantPhone || fallbackOrder.merchantPhone,
+    buyerId: normalized.buyerId || fallbackOrder.buyerId,
+    buyerCpf: normalized.buyerCpf || fallbackOrder.buyerCpf,
+    buyerPhone: normalized.buyerPhone || fallbackOrder.buyerPhone,
+    buyerEmail: normalized.buyerEmail || fallbackOrder.buyerEmail,
+    confirmationCode:
+      normalized.confirmationCode || fallbackOrder.confirmationCode,
+    storefrontOrder:
+      normalized.storefrontOrder || fallbackOrder.storefrontOrder,
+    storePayout: normalized.storePayout || fallbackOrder.storePayout,
+  };
 }
 
 export async function triggerAsaasSplitPayout(params: {
@@ -323,6 +458,7 @@ const DELIVERY_OWNERSHIP_CANDIDATES = [
   'merchant_id',
   'seller_id',
   'requester_id',
+  'user_id',
 ] as const;
 
 type DeliveryOwnershipColumn = (typeof DELIVERY_OWNERSHIP_CANDIDATES)[number];
@@ -350,7 +486,12 @@ async function getDeliveryOwnershipColumns(): Promise<DeliveryOwnershipColumn[]>
 
 const DELIVERY_BUYER_CANDIDATES = [
   'buyer_id',
+  'cliente_id',
+  'customer_id',
+  'client_id',
+  'user_id',
   'buyer_cpf',
+  'buyer_phone',
   'buyer_email',
 ] as const;
 type DeliveryBuyerColumn = (typeof DELIVERY_BUYER_CANDIDATES)[number];
@@ -375,11 +516,15 @@ async function getDeliveryBuyerColumns(): Promise<DeliveryBuyerColumn[]> {
 }
 
 const DELIVERY_OPTIONAL_WRITE_CANDIDATES = [
+  'user_id',
   'payment_method',
   'request_direction',
   'pickup_scheduled_at',
   'pickup_deadline_at',
   'buyer_id',
+  'cliente_id',
+  'customer_id',
+  'client_id',
   'buyer_cpf',
   'buyer_phone',
   'buyer_email',
@@ -637,7 +782,8 @@ export function mapDbStatusToOrderStatus(status?: string | null): OrderStatus {
   if (
     normalized === 'disponivel' ||
     normalized === 'disponível' ||
-    normalized === 'aguardando'
+    normalized === 'aguardando' ||
+    normalized === 'pendente'
   ) {
     return 'Aguardando';
   }
@@ -651,19 +797,27 @@ export function mapDbStatusToOrderStatus(status?: string | null): OrderStatus {
   }
   if (
     normalized === 'aceito' ||
+    normalized === 'aceita' ||
     normalized === 'em_coleta' ||
     normalized === 'em coleta' ||
     normalized === 'em_rota' ||
     normalized === 'em rota' ||
+    normalized === 'em_curso' ||
+    normalized === 'em curso' ||
     normalized === 'chegou_no_local' ||
-    normalized === 'chegou no local'
+    normalized === 'chegou no local' ||
+    normalized === 'chegou'
   ) {
     return 'Em Rota';
   }
   if (
     normalized === 'entregue' ||
+    normalized === 'finalizado' ||
+    normalized === 'finalizada' ||
     normalized === 'concluido' ||
-    normalized === 'concluído'
+    normalized === 'concluído' ||
+    normalized === 'concluida' ||
+    normalized === 'concluída'
   ) {
     return 'Entregue';
   }
@@ -1165,7 +1319,21 @@ function normalizeOrderFromRows(
     row.seller_id ||
     row.requester_id ||
     '';
-  const extractedMerchantId = rowOwnerId || uidMatch?.[1] || '';
+  const explicitBuyerFromColsOrTag =
+    row.buyer_id ||
+    row.cliente_id ||
+    row.customer_id ||
+    row.client_id ||
+    rawSource.match(/\[BUYER:([a-zA-Z0-9-]+)\]/)?.[1] ||
+    rawSource.match(/\[CUST:([a-zA-Z0-9-]+)\]/)?.[1] ||
+    '';
+  const baseMerchantId = rowOwnerId || uidMatch?.[1] || '';
+  const extractedMerchantId =
+    baseMerchantId ||
+    (row.user_id && row.user_id !== explicitBuyerFromColsOrTag
+      ? row.user_id
+      : '') ||
+    '';
 
   const dirMatch = rawSource.match(/\[DIR:(enviar|receber)\]/);
   const extractedFlowDirection: OrderFlowDirection | undefined =
@@ -1412,8 +1580,14 @@ function normalizeOrderFromRows(
 
   const extractedBuyerId =
     row.buyer_id ||
+    row.cliente_id ||
+    row.customer_id ||
+    row.client_id ||
     buyerMatch?.[1] ||
     extractedStorefrontOrder?.customerId ||
+    (row.user_id && row.user_id !== extractedMerchantId
+      ? row.user_id
+      : undefined) ||
     undefined;
   const extractedBuyerCpf =
     onlyDigits(row.buyer_cpf || bcpfMatch?.[1] || '') || undefined;
@@ -2184,12 +2358,15 @@ export async function fetchDeliveriesForMerchant(
   merchantProfileId: string,
   profilesList?: Profile[],
   buyerCpf?: string,
-  buyerEmail?: string
+  buyerEmail?: string,
+  buyerPhone?: string
 ): Promise<Order[]> {
   const cleanId = String(merchantProfileId || '').trim();
   const cleanCpf = onlyDigits(buyerCpf || '');
   const cleanEmail = normalizeEmail(buyerEmail || '');
-  if (!cleanId && !cleanCpf && !cleanEmail) return [];
+  const cleanPhone = String(buyerPhone || '').trim();
+  const cleanPhoneDigits = normalizePhoneDigitsForComparison(cleanPhone);
+  if (!cleanId && !cleanCpf && !cleanEmail && !cleanPhoneDigits) return [];
 
   const safeFilterId = cleanId.replace(/[^a-zA-Z0-9_-]/g, '');
   const [ownershipCols, buyerCols] = await Promise.all([
@@ -2197,51 +2374,114 @@ export async function fetchDeliveriesForMerchant(
     getDeliveryBuyerColumns(),
   ]);
 
-  let query = supabase
-    .from('deliveries')
-    .select('*')
-    .order('created_at', { ascending: false });
-
   const orFilters: string[] = [];
+  const probedIdCols = new Set<string>([...ownershipCols, ...buyerCols]);
   if (safeFilterId) {
-    for (const col of ownershipCols) {
-      orFilters.push(`${col}.eq.${safeFilterId}`);
+    for (const col of ['profile_id', 'merchant_id', 'seller_id', 'requester_id', 'user_id', 'buyer_id', 'cliente_id', 'customer_id', 'client_id']) {
+      if (probedIdCols.has(col)) {
+        orFilters.push(`${col}.eq.${quotePostgrestOrValue(safeFilterId)}`);
+      }
     }
-    if (buyerCols.includes('buyer_id')) {
-      orFilters.push(`buyer_id.eq.${safeFilterId}`);
-    }
-    orFilters.push(`source_channel.ilike.%[UID:${safeFilterId}]%`);
-    orFilters.push(`source_channel.ilike.%[CUST:${safeFilterId}]%`);
-    orFilters.push(`source_channel.ilike.%[BUYER:${safeFilterId}]%`);
+    orFilters.push(
+      `source_channel.ilike.${quotePostgrestOrValue(`%[UID:${safeFilterId}]%`)}`
+    );
+    orFilters.push(
+      `source_channel.ilike.${quotePostgrestOrValue(`%[CUST:${safeFilterId}]%`)}`
+    );
+    orFilters.push(
+      `source_channel.ilike.${quotePostgrestOrValue(`%[BUYER:${safeFilterId}]%`)}`
+    );
   }
   if (cleanCpf) {
     if (buyerCols.includes('buyer_cpf')) {
-      orFilters.push(`buyer_cpf.eq.${cleanCpf}`);
+      orFilters.push(`buyer_cpf.eq.${quotePostgrestOrValue(cleanCpf)}`);
     }
-    orFilters.push(`source_channel.ilike.%[BCPF:${cleanCpf}]%`);
+    orFilters.push(
+      `source_channel.ilike.${quotePostgrestOrValue(`%[BCPF:${cleanCpf}]%`)}`
+    );
   }
   if (cleanEmail) {
     if (buyerCols.includes('buyer_email')) {
-      orFilters.push(`buyer_email.ilike.${cleanEmail}`);
+      orFilters.push(`buyer_email.ilike.${quotePostgrestOrValue(cleanEmail)}`);
     }
     const encodedEmail = encodeURIComponent(cleanEmail);
-    orFilters.push(`source_channel.ilike.%[BEMAIL:${encodedEmail}]%`);
+    orFilters.push(
+      `source_channel.ilike.${quotePostgrestOrValue(`%[BEMAIL:${encodedEmail}]%`)}`
+    );
     if (encodedEmail !== cleanEmail) {
-      orFilters.push(`source_channel.ilike.%[BEMAIL:${cleanEmail}]%`);
+      orFilters.push(
+        `source_channel.ilike.${quotePostgrestOrValue(`%[BEMAIL:${cleanEmail}]%`)}`
+      );
+    }
+  }
+  if (cleanPhoneDigits.length >= 8) {
+    const tail8 = cleanPhoneDigits.slice(-8);
+    if (buyerCols.includes('buyer_phone')) {
+      orFilters.push(
+        `buyer_phone.ilike.${quotePostgrestOrValue(`%${tail8}%`)}`
+      );
+    }
+    orFilters.push(
+      `source_channel.ilike.${quotePostgrestOrValue(`%[BPHONE:%${tail8}%`)}`
+    );
+  }
+
+  let deliveryRows: DbDeliveryRow[] = [];
+  let shouldRunFallbackScan = false;
+
+  if (orFilters.length > 0) {
+    const { data, error } = await supabase
+      .from('deliveries')
+      .select('*')
+      .or(orFilters.join(','))
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      shouldRunFallbackScan = true;
+    } else {
+      deliveryRows = (data || []) as DbDeliveryRow[];
+      if (
+        !buyerCols.includes('buyer_id') ||
+        !buyerCols.includes('buyer_cpf') ||
+        !buyerCols.includes('buyer_phone') ||
+        !buyerCols.includes('buyer_email')
+      ) {
+        shouldRunFallbackScan = true;
+      }
+    }
+  } else {
+    shouldRunFallbackScan = true;
+  }
+
+  if (shouldRunFallbackScan) {
+    const fallbackRes = await supabase
+      .from('deliveries')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(250);
+
+    if (fallbackRes.error) {
+      if (deliveryRows.length === 0) {
+        throw new Error(fallbackRes.error.message);
+      }
+    } else if (fallbackRes.data) {
+      const mergedById = new Map<string, DbDeliveryRow>();
+      for (const row of deliveryRows) {
+        mergedById.set(row.id, row);
+      }
+      for (const row of fallbackRes.data as DbDeliveryRow[]) {
+        if (!mergedById.has(row.id)) {
+          mergedById.set(row.id, row);
+        }
+      }
+      deliveryRows = Array.from(mergedById.values()).sort(
+        (a, b) =>
+          new Date(b.created_at || 0).getTime() -
+          new Date(a.created_at || 0).getTime()
+      );
     }
   }
 
-  if (orFilters.length > 0) {
-    query = query.or(orFilters.join(','));
-  }
-
-  const { data, error } = await query;
-
-  if (error) {
-    throw new Error(error.message);
-  }
-
-  const deliveryRows = (data || []) as DbDeliveryRow[];
   const stopsMap = await fetchStopsForDeliveries(deliveryRows.map((d) => d.id));
   const profileMap = new Map(
     (profilesList || []).map((p) => [p.id, p] as const)
@@ -2267,6 +2507,13 @@ export async function fetchDeliveriesForMerchant(
           order.buyerEmail || order.storefrontOrder?.customerEmail || ''
         );
         if (orderEmail && orderEmail === cleanEmail) {
+          return true;
+        }
+      }
+      if (cleanPhone) {
+        const orderPhone =
+          order.buyerPhone || order.storefrontOrder?.customerPhone || '';
+        if (phonesMatch(orderPhone, cleanPhone)) {
           return true;
         }
       }
@@ -2308,7 +2555,7 @@ export async function fetchWaitingDeliveries(
   const { data, error } = await supabase
     .from('deliveries')
     .select('*')
-    .in('status', ['disponivel', 'aguardando'])
+    .in('status', ['disponivel', 'aguardando', 'pendente'])
     .is('driver_id', null)
     .order('created_at', { ascending: false });
 
@@ -3861,7 +4108,9 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
   ]);
   const ownershipFields: Record<string, unknown> = {};
   for (const col of ownershipCols) {
-    ownershipFields[col] = cleanMerchantId;
+    if (col !== 'user_id') {
+      ownershipFields[col] = cleanMerchantId;
+    }
   }
 
   const basePayload: Record<string, unknown> = {
@@ -3899,6 +4148,7 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
     const rawCandidate: Record<string, unknown> = {
       ...basePayload,
       status: statusToWrite,
+      user_id: cleanBuyerId || (hasValidMerchantId ? cleanMerchantId : null),
       payment_method: chosenMethod,
       request_direction: order.flowDirection === 'receber' ? 'receive' : 'send',
       pickup_scheduled_at: order.pickupSchedule?.readyAt
@@ -3908,6 +4158,9 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
         ? new Date(order.pickupSchedule.deadlineAt).toISOString()
         : null,
       buyer_id: cleanBuyerId || null,
+      cliente_id: cleanBuyerId || null,
+      customer_id: cleanBuyerId || null,
+      client_id: cleanBuyerId || null,
       buyer_cpf: cleanBuyerCpf || null,
       buyer_phone: cleanBuyerPhone || null,
       buyer_email: cleanBuyerEmail || null,
@@ -4017,7 +4270,8 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
 export async function updateDeliveryPaymentStatusInSupabase(
   orderId: string,
   paymentStatus: PaymentStatus,
-  profilesList?: Profile[]
+  profilesList?: Profile[],
+  fallbackOrder?: Order
 ): Promise<Order> {
   const nextFinStatus: FinancialCustodyStatus =
     paymentStatus === 'repassado'
@@ -4035,9 +4289,12 @@ export async function updateDeliveryPaymentStatusInSupabase(
     getSupportedDeliveryOptionalColumns(),
   ]);
 
-  const rawSource = String(
-    (currentRow as { source_channel?: string | null } | null)?.source_channel ||
-      'Lojista Porto Alegre'
+  const rawSource = ensureEssentialSourceTags(
+    String(
+      (currentRow as { source_channel?: string | null } | null)
+        ?.source_channel || ''
+    ),
+    fallbackOrder
   );
   const nextSource = replaceOrAppendSourceTag(
     rawSource,
@@ -4088,10 +4345,13 @@ export async function updateDeliveryPaymentStatusInSupabase(
   const profileMap = new Map(
     (profilesList || []).map((p) => [p.id, p] as const)
   );
-  return normalizeOrderFromRows(
-    updatedDelivery as DbDeliveryRow,
-    stopsMap.get((updatedDelivery as DbDeliveryRow).id) || [],
-    profileMap
+  return mergeOrderMetadataFallback(
+    normalizeOrderFromRows(
+      updatedDelivery as DbDeliveryRow,
+      stopsMap.get((updatedDelivery as DbDeliveryRow).id) || [],
+      profileMap
+    ),
+    fallbackOrder
   );
 }
 
@@ -4114,10 +4374,12 @@ export async function acceptDeliveryInSupabase(
     getSupportedDeliveryOptionalColumns(),
   ]);
 
-  const rawSource = String(
-    (currentRow as { source_channel?: string | null } | null)?.source_channel ||
-      order.merchantName ||
-      'Lojista Porto Alegre'
+  const rawSource = ensureEssentialSourceTags(
+    String(
+      (currentRow as { source_channel?: string | null } | null)
+        ?.source_channel || ''
+    ),
+    order
   );
   const storePayout = Number(
     (
@@ -4156,7 +4418,7 @@ export async function acceptDeliveryInSupabase(
     .from('deliveries')
     .update(acceptPayload)
     .eq('id', order.id)
-    .in('status', ['disponivel', 'aguardando'])
+    .in('status', ['disponivel', 'aguardando', 'pendente'])
     .is('driver_id', null)
     .select('*')
     .single();
@@ -4173,7 +4435,7 @@ export async function acceptDeliveryInSupabase(
       .from('deliveries')
       .update(acceptPayload)
       .eq('id', order.id)
-      .in('status', ['disponivel', 'aguardando'])
+      .in('status', ['disponivel', 'aguardando', 'pendente'])
       .is('driver_id', null)
       .select('*')
       .single();
@@ -4187,10 +4449,13 @@ export async function acceptDeliveryInSupabase(
 
   const stopsMap = await fetchStopsForDeliveries([(updatedRow as DbDeliveryRow).id]);
   const profileMap = new Map([[courier.id, courier]]);
-  return normalizeOrderFromRows(
-    updatedRow as DbDeliveryRow,
-    stopsMap.get((updatedRow as DbDeliveryRow).id) || [],
-    profileMap
+  return mergeOrderMetadataFallback(
+    normalizeOrderFromRows(
+      updatedRow as DbDeliveryRow,
+      stopsMap.get((updatedRow as DbDeliveryRow).id) || [],
+      profileMap
+    ),
+    order
   );
 }
 
@@ -4228,10 +4493,13 @@ export async function upgradeWaitingOrderVehicleInSupabase(params: {
     throw new Error(fetchError.message);
   }
 
-  const rawSource =
-    ((currentRow as { source_channel?: string | null } | null)?.source_channel) ||
-    order.merchantName ||
-    'Lojista Porto Alegre';
+  const rawSource = ensureEssentialSourceTags(
+    String(
+      (currentRow as { source_channel?: string | null } | null)
+        ?.source_channel || ''
+    ),
+    order
+  );
 
   const nextTag = encodeVehicleTag(nextVehicle) || 'moto';
   let nextSource = /\[VEH:(?:bike|moto|carro|utilitario)\]/i.test(rawSource)
@@ -4268,7 +4536,7 @@ export async function upgradeWaitingOrderVehicleInSupabase(params: {
       source_channel: nextSource.trim(),
     })
     .eq('id', order.id)
-    .in('status', ['disponivel', 'aguardando'])
+    .in('status', ['disponivel', 'aguardando', 'pendente'])
     .select('*')
     .single();
 
@@ -4282,10 +4550,13 @@ export async function upgradeWaitingOrderVehicleInSupabase(params: {
     (profilesList || []).map((p) => [p.id, p] as const)
   );
 
-  return normalizeOrderFromRows(
-    updatedRow as DbDeliveryRow,
-    stopsMap.get(deliveryId) || [],
-    profileMap
+  return mergeOrderMetadataFallback(
+    normalizeOrderFromRows(
+      updatedRow as DbDeliveryRow,
+      stopsMap.get(deliveryId) || [],
+      profileMap
+    ),
+    order
   );
 }
 
@@ -4318,8 +4589,10 @@ export async function updateDeliveryQuickNoticeInSupabase(params: {
   noticeType: CourierQuickNoticeType;
   stopSequence?: number;
   profilesList?: Profile[];
+  fallbackOrder?: Order;
 }): Promise<Order> {
-  const { orderId, noticeType, stopSequence, profilesList } = params;
+  const { orderId, noticeType, stopSequence, profilesList, fallbackOrder } =
+    params;
   const nowIso = new Date().toISOString();
 
   const { data: currentRow } = await supabase
@@ -4328,9 +4601,12 @@ export async function updateDeliveryQuickNoticeInSupabase(params: {
     .eq('id', orderId)
     .maybeSingle();
 
-  const rawExistingSource = String(
-    (currentRow as { source_channel?: string | null } | null)
-      ?.source_channel || 'Lojista Porto Alegre'
+  const rawExistingSource = ensureEssentialSourceTags(
+    String(
+      (currentRow as { source_channel?: string | null } | null)
+        ?.source_channel || ''
+    ),
+    fallbackOrder
   );
 
   const existingEvents = rawExistingSource.match(/\[EVT:[^\]]*\]/g) || [];
@@ -4391,10 +4667,9 @@ export async function updateDeliveryQuickNoticeInSupabase(params: {
   const profileMap = new Map(
     (profilesList || []).map((p) => [p.id, p] as const)
   );
-  const normalized = normalizeOrderFromRows(
-    rowObj,
-    stopsMap.get(rowObj.id) || [],
-    profileMap
+  const normalized = mergeOrderMetadataFallback(
+    normalizeOrderFromRows(rowObj, stopsMap.get(rowObj.id) || [], profileMap),
+    fallbackOrder
   );
 
   const fallbackNotice = buildCourierQuickNotice(
@@ -4416,8 +4691,9 @@ export async function updateDeliveryQuickNoticeInSupabase(params: {
 export async function confirmOrderCollectedInSupabase(params: {
   orderId: string;
   profilesList?: Profile[];
+  fallbackOrder?: Order;
 }): Promise<Order> {
-  const { orderId, profilesList } = params;
+  const { orderId, profilesList, fallbackOrder } = params;
   const nowIso = new Date().toISOString();
 
   const { data: currentRow } = await supabase
@@ -4426,9 +4702,12 @@ export async function confirmOrderCollectedInSupabase(params: {
     .eq('id', orderId)
     .maybeSingle();
 
-  const rawExistingSource = String(
-    (currentRow as { source_channel?: string | null } | null)
-      ?.source_channel || 'Lojista Porto Alegre'
+  const rawExistingSource = ensureEssentialSourceTags(
+    String(
+      (currentRow as { source_channel?: string | null } | null)
+        ?.source_channel || ''
+    ),
+    fallbackOrder
   );
 
   const existingEvents = rawExistingSource.match(/\[EVT:[^\]]*\]/g) || [];
@@ -4490,10 +4769,9 @@ export async function confirmOrderCollectedInSupabase(params: {
   const profileMap = new Map(
     (profilesList || []).map((p) => [p.id, p] as const)
   );
-  const normalized = normalizeOrderFromRows(
-    rowObj,
-    stopsMap.get(rowObj.id) || [],
-    profileMap
+  const normalized = mergeOrderMetadataFallback(
+    normalizeOrderFromRows(rowObj, stopsMap.get(rowObj.id) || [], profileMap),
+    fallbackOrder
   );
 
   const fallbackNotice = buildCourierQuickNotice('pedido_coletado', nowIso);
@@ -4518,8 +4796,9 @@ export async function markArrivedAtDeliveryInSupabase(params: {
   orderId: string;
   stopSequence?: number;
   profilesList?: Profile[];
+  fallbackOrder?: Order;
 }): Promise<Order> {
-  const { orderId, stopSequence, profilesList } = params;
+  const { orderId, stopSequence, profilesList, fallbackOrder } = params;
   const nowIso = new Date().toISOString();
 
   const [{ data: currentRow }, supportedOptionalCols] = await Promise.all([
@@ -4531,9 +4810,12 @@ export async function markArrivedAtDeliveryInSupabase(params: {
     getSupportedDeliveryOptionalColumns(),
   ]);
 
-  const rawExistingSource = String(
-    (currentRow as { source_channel?: string | null } | null)
-      ?.source_channel || 'Lojista Porto Alegre'
+  const rawExistingSource = ensureEssentialSourceTags(
+    String(
+      (currentRow as { source_channel?: string | null } | null)
+        ?.source_channel || ''
+    ),
+    fallbackOrder
   );
 
   const existingEvents = rawExistingSource.match(/\[EVT:[^\]]*\]/g) || [];
@@ -4604,10 +4886,9 @@ export async function markArrivedAtDeliveryInSupabase(params: {
   const profileMap = new Map(
     (profilesList || []).map((p) => [p.id, p] as const)
   );
-  const normalized = normalizeOrderFromRows(
-    rowObj,
-    stopsMap.get(rowObj.id) || [],
-    profileMap
+  const normalized = mergeOrderMetadataFallback(
+    normalizeOrderFromRows(rowObj, stopsMap.get(rowObj.id) || [], profileMap),
+    fallbackOrder
   );
 
   const fallbackNotice = buildCourierQuickNotice(
@@ -4694,10 +4975,9 @@ export async function confirmDeliveryStopInSupabase(params: {
     .eq('id', order.id)
     .maybeSingle();
 
-  const rawSource = String(
-    (existingRow as DbDeliveryRow | null)?.source_channel ||
-      order.merchantName ||
-      'Lojista Porto Alegre'
+  const rawSource = ensureEssentialSourceTags(
+    String((existingRow as DbDeliveryRow | null)?.source_channel || ''),
+    order
   );
 
   const storePayout = Number((order.storePayout ?? 0).toFixed(2));
@@ -4790,10 +5070,13 @@ export async function confirmDeliveryStopInSupabase(params: {
   }
 
   if (updatedDelivery) {
-    const normalized = normalizeOrderFromRows(
-      updatedDelivery as DbDeliveryRow,
-      freshStopRows || [],
-      profileMap
+    const normalized = mergeOrderMetadataFallback(
+      normalizeOrderFromRows(
+        updatedDelivery as DbDeliveryRow,
+        freshStopRows || [],
+        profileMap
+      ),
+      order
     );
     return {
       updatedOrder: {

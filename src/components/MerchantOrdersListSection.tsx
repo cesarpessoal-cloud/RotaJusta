@@ -27,6 +27,7 @@ import {
   VehicleType,
 } from '../types';
 import { formatVehicleModelAndColor } from '../utils/courierIdentity';
+import { phonesMatch } from '../lib/supabaseService';
 import { onlyDigits } from '../utils/documentValidation';
 import { normalizeEmail } from '../utils/emailValidation';
 import { formatPaymentMethodLabel } from '../utils/pix';
@@ -73,6 +74,7 @@ interface MerchantOrdersListSectionProps {
   scopedOwnerId: string;
   scopedUserCpf?: string;
   scopedUserEmail?: string;
+  scopedUserPhone?: string;
   ordersScopeTab: 'em_curso' | 'finalizados';
   onChangeOrdersScopeTab: (tab: 'em_curso' | 'finalizados') => void;
   onResetStatusFilter: (status: 'Todos' | OrderStatus) => void;
@@ -122,6 +124,7 @@ export function MerchantOrdersListSection({
   scopedOwnerId,
   scopedUserCpf,
   scopedUserEmail,
+  scopedUserPhone,
   ordersScopeTab,
   onChangeOrdersScopeTab,
   onResetStatusFilter,
@@ -305,7 +308,12 @@ export function MerchantOrdersListSection({
                     order.buyerEmail ||
                       order.storefrontOrder?.customerEmail ||
                       ''
-                  ) === normalizeEmail(scopedUserEmail || '')));
+                  ) === normalizeEmail(scopedUserEmail || '')) ||
+                (Boolean(scopedUserPhone) &&
+                  phonesMatch(
+                    order.buyerPhone || order.storefrontOrder?.customerPhone,
+                    scopedUserPhone
+                  )));
             const realTimeStageLabel = getRealTimeStageLabel(order);
             const isAwaitingStorefrontPix =
               Boolean(order.storefrontOrder) &&

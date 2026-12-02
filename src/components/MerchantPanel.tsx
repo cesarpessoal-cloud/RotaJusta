@@ -37,7 +37,10 @@ import {
 import { calculateOsrmDistanceKmWithFallback } from '../utils/osrmRouting';
 import { onlyDigits } from '../utils/documentValidation';
 import { normalizeEmail } from '../utils/emailValidation';
-import { generateConfirmationCode4Digits } from '../lib/supabaseService';
+import {
+  generateConfirmationCode4Digits,
+  phonesMatch,
+} from '../lib/supabaseService';
 import { AddressAutocompleteFields } from './AddressAutocompleteFields';
 import {
   CargoSize,
@@ -397,6 +400,8 @@ export function MerchantPanel({
   const scopedUserEmail = normalizeEmail(
     lockedMerchant?.email || activeMerchant?.email || ''
   );
+  const scopedUserPhone =
+    lockedMerchant?.phone || activeMerchant?.phone || '';
 
   const readDismissedSaleIds = (ownerId: string): Set<string> => {
     if (typeof window === 'undefined' || !ownerId) return new Set();
@@ -427,7 +432,14 @@ export function MerchantPanel({
   };
 
   const scopedOrders = useMemo(() => {
-    if (!scopedOwnerId && !scopedUserCpf && !scopedUserEmail) return [];
+    if (
+      !scopedOwnerId &&
+      !scopedUserCpf &&
+      !scopedUserEmail &&
+      !scopedUserPhone
+    ) {
+      return [];
+    }
     return orders.filter((order) => {
       if (
         scopedOwnerId &&
@@ -452,9 +464,16 @@ export function MerchantPanel({
           return true;
         }
       }
+      if (scopedUserPhone) {
+        const orderPhone =
+          order.buyerPhone || order.storefrontOrder?.customerPhone || '';
+        if (phonesMatch(orderPhone, scopedUserPhone)) {
+          return true;
+        }
+      }
       return false;
     });
-  }, [orders, scopedOwnerId, scopedUserCpf, scopedUserEmail]);
+  }, [orders, scopedOwnerId, scopedUserCpf, scopedUserEmail, scopedUserPhone]);
 
   useEffect(() => {
     if (!scopedOwnerId) return;
@@ -1620,6 +1639,7 @@ export function MerchantPanel({
             scopedOwnerId={scopedOwnerId}
             scopedUserCpf={scopedUserCpf}
             scopedUserEmail={scopedUserEmail}
+            scopedUserPhone={scopedUserPhone}
             ordersScopeTab={ordersScopeTab}
             onChangeOrdersScopeTab={setOrdersScopeTab}
             onResetStatusFilter={setStatusFilter}
@@ -1711,7 +1731,7 @@ export function MerchantPanel({
               <div className="border-l border-zinc-200 pl-4">
                 <p className="text-xs text-zinc-500">Em Rota</p>
                 <p className="font-mono text-lg font-semibold text-zinc-900 tabular-nums">
-                  {counts.emRota}
+                  {counts.emRota + counts.coletado}
                 </p>
               </div>
               <div className="border-l border-zinc-200 pl-4">
