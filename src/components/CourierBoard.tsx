@@ -89,6 +89,7 @@ import {
   getPropulsionOptionsForVehicle,
   getVehicleCompatibilityLabel,
   isOrderCompatibleWithVehicle,
+  isOrderReadyForCourierOffer,
   VEHICLE_CATEGORIES,
 } from '../utils/vehicleCompatibility';
 import { CourierAvatar, VehiclePlateBadge } from './CourierAvatar';
@@ -322,8 +323,8 @@ export function CourierBoard({
 
   const compatibleAvailableOrders = useMemo(() => {
     if (!activeCourier || !activeCourier.isOnline) return [];
-    const unassigned = allWaitingOrders.filter(
-      (o) => o.status === 'Aguardando' && !o.assignedCourierId
+    const unassigned = allWaitingOrders.filter((o) =>
+      isOrderReadyForCourierOffer(o)
     );
     return [...unassigned].sort((a, b) => {
       const aCompat = isOrderCompatibleWithVehicle(
@@ -750,36 +751,43 @@ export function CourierBoard({
       {/* ===================================================================== */}
       {activeTab === 'ofertas' && (
         <div className="space-y-6">
-          {/* Top Bar: ONLY Online/Offline Switch + Testar Som de Alerta */}
+          {/* Top Bar: Online/Offline Switch (Ficar Online / Disponível) + Testar Som & Vibração */}
           <section className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-5 shadow-xs flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <button
-              type="button"
-              disabled={isTogglingOnline}
-              onClick={async () => {
-                setIsTogglingOnline(true);
-                try {
-                  await onToggleOnlineStatus(
-                    activeCourier.id,
-                    !activeCourier.isOnline
-                  );
-                } finally {
-                  setIsTogglingOnline(false);
-                }
-              }}
-              className={`min-h-[52px] w-full sm:w-auto inline-flex items-center justify-center gap-3 rounded-xl border-2 px-5 py-3 text-sm sm:text-base font-bold transition-all shadow-xs disabled:opacity-60 ${
-                activeCourier.isOnline
-                  ? 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-700'
-                  : 'border-red-200 bg-red-50 text-red-900 hover:bg-red-100'
-              }`}
-            >
-              <span>
-                {isTogglingOnline
-                  ? 'Sincronizando...'
-                  : activeCourier.isOnline
-                  ? '🟢 ONLINE (Recebendo Ofertas)'
-                  : '🔴 OFFLINE — Toque para ficar Online'}
-              </span>
-            </button>
+            <div className="flex flex-col gap-1.5 w-full sm:w-auto">
+              <button
+                type="button"
+                disabled={isTogglingOnline}
+                onClick={async () => {
+                  setIsTogglingOnline(true);
+                  try {
+                    await onToggleOnlineStatus(
+                      activeCourier.id,
+                      !activeCourier.isOnline
+                    );
+                  } finally {
+                    setIsTogglingOnline(false);
+                  }
+                }}
+                className={`min-h-[52px] w-full sm:w-auto inline-flex items-center justify-center gap-3 rounded-xl border-2 px-5 py-3 text-sm sm:text-base font-bold transition-all shadow-xs disabled:opacity-60 ${
+                  activeCourier.isOnline
+                    ? 'border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'border-red-200 bg-red-50 text-red-900 hover:bg-red-100'
+                }`}
+              >
+                <span>
+                  {isTogglingOnline
+                    ? 'Sincronizando...'
+                    : activeCourier.isOnline
+                    ? '🟢 ONLINE / DISPONÍVEL (Radar Ativo)'
+                    : '🔴 OFFLINE — Ficar Online / Disponível'}
+                </span>
+              </button>
+              {activeCourier.isOnline && (
+                <p className="text-[11px] font-medium text-emerald-700 px-1">
+                  Áudio desbloqueado · Escuta em tempo real + verificação a cada 5s
+                </p>
+              )}
+            </div>
 
             {activeCourier.isOnline ? (
               <button
@@ -797,7 +805,7 @@ export function CourierBoard({
               >
                 <Volume2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
                 <span>
-                  {isTestingSound ? 'Tocando alerta...' : 'Testar Som de Alerta'}
+                  {isTestingSound ? 'Tocando alerta...' : 'Testar Som & Vibração'}
                 </span>
               </button>
             ) : (

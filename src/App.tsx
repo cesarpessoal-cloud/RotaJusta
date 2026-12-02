@@ -105,12 +105,18 @@ import {
 } from './utils/quickNotice';
 import {
   playDiscreteQuickNoticeChime,
+  playRadarActivatedChime,
   playRotaJustaAlert,
   requestBrowserNotificationPermission,
   showBrowserDeliveryNotification,
+  triggerOfferVibration,
   unlockAudioEngine,
 } from './utils/soundAlert';
-import { normalizeCourierVehicleCategory } from './utils/vehicleCompatibility';
+import {
+  isOrderCompatibleWithVehicle,
+  isOrderReadyForCourierOffer,
+  normalizeCourierVehicleCategory,
+} from './utils/vehicleCompatibility';
 import { canAccessMerchantStorefront } from './utils/storefront';
 
 function getInitialTrackingCodeFromUrl(): string {
@@ -279,6 +285,9 @@ export default function App() {
     notice: CourierQuickNotice;
   } | null>(null);
 
+  const [isAcceptingOfferBanner, setIsAcceptingOfferBanner] =
+    useState<boolean>(false);
+
   const merchantFormRef = useRef<HTMLFormElement | null>(null);
   const currentUserRef = useRef<Profile | null>(null);
   const profilesRef = useRef<Profile[]>([]);
@@ -286,7 +295,8 @@ export default function App() {
   const ordersRef = useRef<Order[]>([]);
   const activeCourierIdRef = useRef<string>('');
   const adminViewRef = useRef<AdminSupervisionView>('admin');
-  const seenRealtimeOrderIdsRef = useRef<Set<string>>(new Set());
+  const previousOfferIdsRef = useRef<Set<string>>(new Set());
+  const offerWatcherInitializedKeyRef = useRef<string>('');
   const didBootstrapRestoredSessionRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -328,7 +338,7 @@ export default function App() {
 
   useEffect(() => {
     if (!newOfferBanner) return;
-    const timer = window.setTimeout(() => setNewOfferBanner(null), 16000);
+    const timer = window.setTimeout(() => setNewOfferBanner(null), 45000);
     return () => window.clearTimeout(timer);
   }, [newOfferBanner]);
 
@@ -342,10 +352,15 @@ export default function App() {
   }, [merchantQuickNoticeAlert]);
 
   useEffect(() => {
-    if (
+    const isMerchantView =
       currentUser?.role === 'lojista' ||
-      (currentUser?.role === 'admin' && adminView === 'lojista')
-    ) {
+      (currentUser?.role === 'admin' && adminView === 'lojista');
+    const isCourierView =
+      currentUser?.role === 'entregador' ||
+      currentUser?.role === 'motorista' ||
+      (currentUser?.role === 'admin' && adminView === 'entregador');
+
+    if (isMerchantView || isCourierView) {
       const unlock = () => {
         void unlockAudioEngine();
       };
@@ -386,6 +401,61 @@ export default function App() {
       return true;
     });
   }, [orders, activeSupervisedOrLoggedCourier]);
+
+  const compatibleWaitingOrdersForActiveCourier = useMemo(() => {
+    if (!activeSupervisedOrLoggedCourier) return [];
+    return waitingOrders.filter(
+      (order) =>
+        isOrderReadyForCourierOffer(order) &&
+        isOrderCompatibleWithVehicle(
+          order.type,
+          activeSupervisedOrLoggedCourier.vehicleType,
+          order.distanceKm,
+          activeSupervisedOrLoggedCourier.bikeMaxRadiusKm,
+          order.requestedVehicle
+        )
+    );
+  }, [waitingOrders, activeSupervisedOrLoggedCourier]);
+
+  useEffect(() => {
+    if (!activeSupervisedOrLoggedCourier?.isOnline) {
+      offerWatcherInitializedKeyRef.current = '';
+      previousOfferIdsRef.current = new Set();
+      return;
+    }
+    if (isLoading) return;
+
+    const watcherKey = `${activeSupervisedOrLoggedCourier.id}:${activeSupervisedOrLoggedCourier.vehicleType || ''}`;
+    const currentIds = new Set(
+      compatibleWaitingOrdersForActiveCourier.map((o) => o.id)
+    );
+
+    if (offerWatcherInitializedKeyRef.current !== watcherKey) {
+      offerWatcherInitializedKeyRef.current = watcherKey;
+      previousOfferIdsRef.current = currentIds;
+      return;
+    }
+
+    const newlyAddedOffers = compatibleWaitingOrdersForActiveCourier.filter(
+      (o) => !previousOfferIdsRef.current.has(o.id)
+    );
+    previousOfferIdsRef.current = currentIds;
+
+    if (!hasActiveCourierDelivery && newlyAddedOffers.length > 0) {
+      const newestOffer = newlyAddedOffers[0];
+      setNewOfferBanner(newestOffer);
+      triggerOfferVibration();
+      void playRotaJustaAlert();
+      showBrowserDeliveryNotification(newestOffer);
+    }
+  }, [
+    activeSupervisedOrLoggedCourier?.id,
+    activeSupervisedOrLoggedCourier?.isOnline,
+    activeSupervisedOrLoggedCourier?.vehicleType,
+    compatibleWaitingOrdersForActiveCourier,
+    hasActiveCourierDelivery,
+    isLoading,
+  ]);
 
   useEffect(() => {
     if (!activeSupervisedOrLoggedCourier?.isOnline || hasActiveCourierDelivery) {
@@ -475,55 +545,9 @@ export default function App() {
     };
   }, [currentUser, loadLandingOnlineCouriersCount]);
 
-  // Supabase Realtime: monitora novas entregas ('disponivel'/'aguardando'), atualizações de pedidos e status is_online
+  // Supabase Realtime: monitora novas entregas ('disponivel'/'aguardando'), atualizações de pedidos (INSERT + UPDATE) e status is_online
   useEffect(() => {
     if (!currentUser?.id || !isSupabaseConfigured) return;
-
-    const getOnlineTargetCourier = (activeUser: Profile | null) => {
-      if (!activeUser) return undefined;
-      const supervisedCourier =
-        activeUser.role === 'admin' && adminViewRef.current === 'entregador'
-          ? approvedCouriersRef.current.find(
-              (c) => c.id === activeCourierIdRef.current
-            )
-          : undefined;
-
-      if (activeUser.role === 'entregador' || activeUser.role === 'motorista') {
-        return activeUser.approvalStatus === 'Aprovado'
-          ? activeUser
-          : undefined;
-      }
-      return supervisedCourier;
-    };
-
-    const notifyCourierIfOnline = (
-      freshOrder: Order,
-      activeUser: Profile | null
-    ) => {
-      if (freshOrder.status !== 'Aguardando' || freshOrder.assignedCourierId) {
-        return;
-      }
-      if (seenRealtimeOrderIdsRef.current.has(freshOrder.id)) {
-        return;
-      }
-      const targetCourier = getOnlineTargetCourier(activeUser);
-      if (!targetCourier?.isOnline) return;
-
-      const courierHasActiveDelivery = ordersRef.current.some((o) => {
-        if (o.assignedCourierId !== targetCourier.id) return false;
-        if (!isOrderAssignedActive(o.status)) return false;
-        const allStopsDone =
-          o.stops.length > 0 && o.stops.every((s) => s.delivered);
-        if (allStopsDone && o.status === 'Entregue') return false;
-        return true;
-      });
-      if (courierHasActiveDelivery) return;
-
-      seenRealtimeOrderIdsRef.current.add(freshOrder.id);
-      setNewOfferBanner(freshOrder);
-      void playRotaJustaAlert();
-      showBrowserDeliveryNotification(freshOrder);
-    };
 
     const channel = supabase
       .channel(`rotajusta-realtime-${currentUser.id}`)
@@ -539,8 +563,9 @@ export default function App() {
           if (!row?.id) return;
           const deliveryId = row.id;
           const rowStatus = (row.status || '').toLowerCase().trim();
-          const isWaiting =
-            (rowStatus === 'disponivel' ||
+          const isAvailableRow =
+            (!rowStatus ||
+              rowStatus === 'disponivel' ||
               rowStatus === 'disponível' ||
               rowStatus === 'aguardando') &&
             !row.driver_id;
@@ -592,7 +617,8 @@ export default function App() {
               }
 
               if (
-                (isWaiting || freshOrder.status === 'Aguardando') &&
+                isAvailableRow &&
+                freshOrder.status === 'Aguardando' &&
                 !freshOrder.assignedCourierId
               ) {
                 setWaitingOrders((prev) =>
@@ -602,7 +628,6 @@ export default function App() {
                       )
                     : [freshOrder, ...prev]
                 );
-                notifyCourierIfOnline(freshOrder, activeUser);
               }
             } catch {
               // Ignora erros transitórios de fetch em segundo plano
@@ -614,9 +639,20 @@ export default function App() {
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'deliveries' },
         (payload) => {
-          const row = payload.new as { id?: string } | null;
+          const row = payload.new as {
+            id?: string;
+            status?: string;
+            driver_id?: string | null;
+          } | null;
           if (!row?.id) return;
           const deliveryId = row.id;
+          const rowStatus = (row.status || '').toLowerCase().trim();
+          const isAvailableRow =
+            (!rowStatus ||
+              rowStatus === 'disponivel' ||
+              rowStatus === 'disponível' ||
+              rowStatus === 'aguardando') &&
+            !row.driver_id;
 
           window.setTimeout(async () => {
             try {
@@ -690,6 +726,7 @@ export default function App() {
               }
 
               if (
+                isAvailableRow &&
                 updatedOrder.status === 'Aguardando' &&
                 !updatedOrder.assignedCourierId
               ) {
@@ -700,7 +737,6 @@ export default function App() {
                       )
                     : [updatedOrder, ...prev]
                 );
-                notifyCourierIfOnline(updatedOrder, activeUser);
               } else {
                 setWaitingOrders((prev) =>
                   prev.filter((o) => o.id !== updatedOrder.id)
@@ -1498,6 +1534,36 @@ export default function App() {
     [showToast]
   );
 
+  // Polling de segurança a cada 5s enquanto o entregador estiver Online e sem corrida ativa
+  useEffect(() => {
+    if (
+      !isSupabaseConfigured ||
+      !activeSupervisedOrLoggedCourier?.isOnline ||
+      hasActiveCourierDelivery
+    ) {
+      return;
+    }
+
+    let inFlight = false;
+    const pollWaitingOffers = () => {
+      if (inFlight) return;
+      inFlight = true;
+      void handleRefreshWaitingOffers(true).finally(() => {
+        inFlight = false;
+      });
+    };
+
+    const intervalId = window.setInterval(pollWaitingOffers, 5000);
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [
+    activeSupervisedOrLoggedCourier?.id,
+    activeSupervisedOrLoggedCourier?.isOnline,
+    hasActiveCourierDelivery,
+    handleRefreshWaitingOffers,
+  ]);
+
   const handleToggleOnlineStatus = async (
     courierId: string,
     nextOnline: boolean
@@ -1514,8 +1580,10 @@ export default function App() {
     }
 
     if (nextOnline) {
-      await unlockAudioEngine();
-      await requestBrowserNotificationPermission();
+      // Desbloqueia o AudioContext de forma síncrona no clique do usuário com toque discreto
+      void playRadarActivatedChime();
+      void unlockAudioEngine();
+      void requestBrowserNotificationPermission();
     }
 
     try {
@@ -1537,7 +1605,7 @@ export default function App() {
       }
       showToast(
         nextOnline
-          ? '🟢 Você está ONLINE! Mural de ofertas liberado e alertas ativados.'
+          ? '🟢 Radar ativado! Você está ONLINE e alertas sonoros foram liberados.'
           : '🔴 Você está OFFLINE. Mural oculto e alertas de novas entregas bloqueados.'
       );
     } catch (err) {
@@ -1558,9 +1626,10 @@ export default function App() {
     }
     await unlockAudioEngine();
     await requestBrowserNotificationPermission();
+    triggerOfferVibration();
     await playRotaJustaAlert();
     showToast(
-      'Áudio desbloqueado! Alerta "RotaJusta!" reproduzido com sucesso.'
+      'Alerta sonoro (3 bipes) e vibração testados com sucesso!'
     );
   };
 
@@ -1587,7 +1656,6 @@ export default function App() {
         merchantRatingCount:
           savedOrder.merchantRatingCount ?? authorProfile?.ratingCount ?? 0,
       };
-      seenRealtimeOrderIdsRef.current.add(enrichedOrder.id);
       setOrders((prev) =>
         prev.some((o) => o.id === enrichedOrder.id)
           ? prev
@@ -2713,43 +2781,97 @@ export default function App() {
 
         {newOfferBanner &&
           activeSupervisedOrLoggedCourier?.isOnline &&
-          !hasActiveCourierDelivery && (
-          <div
-            role="alert"
-            className="rounded-xl border-2 border-emerald-500 bg-emerald-600 px-4 py-3.5 text-white shadow-lg animate-pulse flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div className="flex items-start gap-3">
-              <BellRing className="h-5 w-5 text-white shrink-0 mt-0.5" aria-hidden="true" />
-              <div className="space-y-0.5 text-xs">
-                <p className="text-sm font-bold tracking-tight">
-                  RotaJusta! Nova oferta de entrega disponível ({newOfferBanner.code})
-                </p>
-                <p className="text-emerald-50">
-                  {newOfferBanner.type === 'frete'
-                    ? 'Pequeno Frete'
-                    : newOfferBanner.type === 'rota'
-                    ? `Rota Consolidada (${newOfferBanner.packageCount} pacotes)`
-                    : 'Entrega Rápida'}
-                  {newOfferBanner.distanceKm !== undefined
-                    ? ` · ${newOfferBanner.distanceKm} km`
-                    : ''}{' '}
-                  · {newOfferBanner.pickupNeighborhood} →{' '}
-                  {newOfferBanner.destinationNeighborhood} · Ganho líquido base:{' '}
-                  <strong className="font-mono">
-                    {formatBRL(newOfferBanner.basePayout)}
-                  </strong>
-                </p>
+          !hasActiveCourierDelivery &&
+          (() => {
+            const settlement = getCourierSettlementForOrder(
+              newOfferBanner,
+              activeSupervisedOrLoggedCourier.propulsion || 'Combustão',
+              activeSupervisedOrLoggedCourier.vehicleType
+            );
+            const offerTypeLabel =
+              newOfferBanner.type === 'frete'
+                ? 'Pequeno Frete'
+                : newOfferBanner.type === 'rota'
+                ? `Rota Consolidada (${newOfferBanner.packageCount} pacotes)`
+                : 'Entrega Rápida';
+
+            return (
+              <div
+                role="alert"
+                aria-live="assertive"
+                className="sticky top-16 z-30 rounded-2xl border-2 border-emerald-400 bg-zinc-950 p-4 sm:p-5 text-white shadow-2xl ring-4 ring-emerald-500/25 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex items-start gap-3.5">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500 text-zinc-950 shadow-md animate-bounce">
+                    <BellRing className="h-6 w-6" aria-hidden="true" />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-md bg-emerald-500 px-2 py-0.5 text-[11px] font-black tracking-wide text-zinc-950 uppercase">
+                        NOVA OFERTA DE CORRIDA DISPONÍVEL!
+                      </span>
+                      <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-xs font-bold text-emerald-300">
+                        {newOfferBanner.code}
+                      </span>
+                    </div>
+                    <p className="text-sm sm:text-base font-bold text-white leading-snug">
+                      {newOfferBanner.pickupNeighborhood} →{' '}
+                      {newOfferBanner.destinationNeighborhood}
+                    </p>
+                    <p className="text-xs text-zinc-300">
+                      {offerTypeLabel}
+                      {newOfferBanner.distanceKm !== undefined
+                        ? ` · ${newOfferBanner.distanceKm} km`
+                        : ''}{' '}
+                      · Ganho líquido estimado:{' '}
+                      <strong className="font-mono text-sm text-emerald-400">
+                        {formatBRL(settlement.netPayout)}
+                      </strong>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isAcceptingOfferBanner}
+                    onClick={async () => {
+                      setIsAcceptingOfferBanner(true);
+                      try {
+                        await handleAcceptOrder(
+                          newOfferBanner.id,
+                          activeSupervisedOrLoggedCourier
+                        );
+                      } finally {
+                        setIsAcceptingOfferBanner(false);
+                      }
+                    }}
+                    className="min-h-[48px] flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-black tracking-wide text-zinc-950 shadow-lg transition-colors hover:bg-emerald-400 disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {isAcceptingOfferBanner ? (
+                      <>
+                        <Loader2
+                          className="h-4 w-4 animate-spin"
+                          aria-hidden="true"
+                        />
+                        <span>ACEITANDO...</span>
+                      </>
+                    ) : (
+                      <span>ACEITAR CORRIDA</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isAcceptingOfferBanner}
+                    onClick={() => setNewOfferBanner(null)}
+                    className="min-h-[48px] rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-xs font-semibold text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                  >
+                    Dispensar
+                  </button>
+                </div>
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setNewOfferBanner(null)}
-              className="rounded-lg border border-white/40 bg-white/15 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/25 self-start sm:self-center shrink-0"
-            >
-              Ciente
-            </button>
-          </div>
-        )}
+            );
+          })()}
 
         {dbError && (
           <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3.5 text-xs text-red-900 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

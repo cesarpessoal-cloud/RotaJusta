@@ -2,7 +2,6 @@ import { Order } from '../types';
 import { formatBRL } from './pricing';
 
 let sharedAudioContext: AudioContext | null = null;
-let customMp3Checked: boolean | null = null;
 
 function getAudioContextClass(): typeof AudioContext | undefined {
   if (typeof window === 'undefined') return undefined;
@@ -23,8 +22,8 @@ function getOrCreateAudioContext(): AudioContext | null {
 }
 
 /**
- * Desbloqueia o AudioContext e aquece o sintetizador de voz (SpeechSynthesis)
- * a partir de uma interação do usuário (essencial no Android/iOS).
+ * Desbloqueia o AudioContext (deve ser chamado de forma síncrona dentro de um gesto do usuário)
+ * e aquece o sintetizador de voz (SpeechSynthesis) para alertas no Android/iOS/Desktop.
  */
 export async function unlockAudioEngine(): Promise<boolean> {
   try {
@@ -33,7 +32,7 @@ export async function unlockAudioEngine(): Promise<boolean> {
       if (ctx.state === 'suspended') {
         await ctx.resume();
       }
-      // Pulso silencioso curto para liberar áudio no iOS Safari
+      // Pulso curto para destravar saída de áudio no iOS Safari / Chrome Mobile
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       gain.gain.setValueAtTime(0.0001, ctx.currentTime);
@@ -52,23 +51,62 @@ export async function unlockAudioEngine(): Promise<boolean> {
   }
 }
 
-async function hasCustomMp3Asset(): Promise<boolean> {
-  if (customMp3Checked !== null) return customMp3Checked;
+/**
+ * Toque discreto de confirmação ("Radar ativado") executado imediatamente
+ * ao clicar em "Ficar Online / Disponível", garantindo o desbloqueio do áudio.
+ */
+export async function playRadarActivatedChime(): Promise<void> {
   try {
-    const res = await fetch('/alerta-rotajusta.mp3', { method: 'HEAD' });
-    const contentType = res.headers.get('content-type') || '';
-    customMp3Checked = res.ok && contentType.toLowerCase().startsWith('audio/');
-    return customMp3Checked;
+    const ctx = getOrCreateAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+
+    const now = ctx.currentTime;
+    const playSoftNote = (freq: number, offset: number, duration: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + offset);
+
+      gain.gain.setValueAtTime(0.0001, now + offset);
+      gain.gain.exponentialRampToValueAtTime(0.16, now + offset + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + duration);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start(now + offset);
+      osc.stop(now + offset + duration + 0.02);
+    };
+
+    // Toque discreto ascendente: E5 -> B5
+    playSoftNote(659.25, 0, 0.1);
+    playSoftNote(987.77, 0.11, 0.16);
   } catch {
-    customMp3Checked = false;
-    return false;
+    // Silencioso caso o navegador bloqueie áudio
   }
 }
 
 /**
- * Acorde duplo rápido e agradável em tom ascendente via Web Audio API.
+ * Aciona vibração no celular ([300, 150, 300]) ao detectar nova oferta.
  */
-export async function playDoubleAscendingChime(): Promise<void> {
+export function triggerOfferVibration(): void {
+  if (typeof navigator === 'undefined') return;
+  if (typeof navigator.vibrate !== 'function') return;
+  try {
+    navigator.vibrate([300, 150, 300]);
+  } catch {
+    // Ignora caso o dispositivo/navegador não suporte vibração
+  }
+}
+
+/**
+ * Alerta sonoro claro e repetitivo de nova corrida:
+ * 3 bipes agudos nítidos via Web Audio API (100% local, sem arquivo MP3 externo).
+ */
+export async function playTripleBeepOfferAlert(): Promise<void> {
   try {
     const ctx = getOrCreateAudioContext();
     if (!ctx) return;
@@ -78,45 +116,47 @@ export async function playDoubleAscendingChime(): Promise<void> {
 
     const now = ctx.currentTime;
 
-    const scheduleTone = (
+    const scheduleSharpBeep = (
       freq: number,
       startOffset: number,
       duration: number
     ) => {
-      const osc = ctx.createOscillator();
-      const harmonic = ctx.createOscillator();
-      const gain = ctx.createGain();
+      const primaryOsc = ctx.createOscillator();
+      const overtoneOsc = ctx.createOscillator();
+      const masterGain = ctx.createGain();
+      const overtoneGain = ctx.createGain();
 
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now + startOffset);
+      primaryOsc.type = 'triangle';
+      primaryOsc.frequency.setValueAtTime(freq, now + startOffset);
 
-      harmonic.type = 'triangle';
-      harmonic.frequency.setValueAtTime(freq * 1.5, now + startOffset);
+      overtoneOsc.type = 'sine';
+      overtoneOsc.frequency.setValueAtTime(freq * 1.5, now + startOffset);
 
-      const harmonicGain = ctx.createGain();
-      harmonicGain.gain.setValueAtTime(0.18, now + startOffset);
+      overtoneGain.gain.setValueAtTime(0.24, now + startOffset);
 
-      gain.gain.setValueAtTime(0.0001, now + startOffset);
-      gain.gain.exponentialRampToValueAtTime(0.28, now + startOffset + 0.025);
-      gain.gain.exponentialRampToValueAtTime(
+      masterGain.gain.setValueAtTime(0.0001, now + startOffset);
+      masterGain.gain.exponentialRampToValueAtTime(0.38, now + startOffset + 0.015);
+      masterGain.gain.setValueAtTime(0.34, now + startOffset + duration - 0.03);
+      masterGain.gain.exponentialRampToValueAtTime(
         0.0001,
         now + startOffset + duration
       );
 
-      osc.connect(gain);
-      harmonic.connect(harmonicGain);
-      harmonicGain.connect(gain);
-      gain.connect(ctx.destination);
+      primaryOsc.connect(masterGain);
+      overtoneOsc.connect(overtoneGain);
+      overtoneGain.connect(masterGain);
+      masterGain.connect(ctx.destination);
 
-      osc.start(now + startOffset);
-      osc.stop(now + startOffset + duration + 0.02);
-      harmonic.start(now + startOffset);
-      harmonic.stop(now + startOffset + duration + 0.02);
+      primaryOsc.start(now + startOffset);
+      primaryOsc.stop(now + startOffset + duration + 0.02);
+      overtoneOsc.start(now + startOffset);
+      overtoneOsc.stop(now + startOffset + duration + 0.02);
     };
 
-    // Tom ascendente limpo: D5 -> A5
-    scheduleTone(587.33, 0, 0.16);
-    scheduleTone(880.0, 0.17, 0.26);
+    // 3 bipes agudos e repetitivos (C6 -> E6 -> G6)
+    scheduleSharpBeep(1046.5, 0, 0.16);
+    scheduleSharpBeep(1318.51, 0.24, 0.16);
+    scheduleSharpBeep(1567.98, 0.48, 0.24);
   } catch {
     // Silencioso caso o navegador bloqueie antes da interação
   }
@@ -169,7 +209,7 @@ export function speakRotaJustaOffer(
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(spokenText);
     utterance.lang = 'pt-BR';
-    utterance.pitch = 1.15;
+    utterance.pitch = 1.1;
     utterance.rate = 1.05;
     utterance.volume = 1;
 
@@ -188,31 +228,21 @@ export function speakRotaJustaOffer(
 }
 
 /**
- * Toca o som personalizado /alerta-rotajusta.mp3 (se existir em public/)
- * ou o acorde duplo Web Audio API seguido da fala em pt-BR "RotaJusta! Nova oferta de entrega disponível."
+ * Dispara alerta completo 100% via Web Audio API (3 bipes agudos sem depender
+ * de arquivo MP3 externo), opcionalmente seguido de anúncio por voz em pt-BR.
  */
 export async function playRotaJustaAlert(
-  customSpokenText?: string
+  customSpokenText?: string,
+  options?: { skipSpeech?: boolean }
 ): Promise<void> {
   await unlockAudioEngine();
+  await playTripleBeepOfferAlert();
 
-  const useCustomMp3 = await hasCustomMp3Asset();
-  if (useCustomMp3) {
-    try {
-      const audio = new Audio('/alerta-rotajusta.mp3');
-      audio.volume = 1;
-      await audio.play();
-      return;
-    } catch {
-      // Caso o arquivo falhe ou esteja bloqueado, segue para Web Audio + fala
-    }
+  if (!options?.skipSpeech && customSpokenText) {
+    window.setTimeout(() => {
+      speakRotaJustaOffer(customSpokenText);
+    }, 780);
   }
-
-  await playDoubleAscendingChime();
-
-  window.setTimeout(() => {
-    speakRotaJustaOffer(customSpokenText);
-  }, 390);
 }
 
 export async function requestBrowserNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
@@ -248,7 +278,7 @@ export function showBrowserDeliveryNotification(order: Order): void {
 
   try {
     const notification = new Notification(
-      `RotaJusta! Nova oferta (${order.code})`,
+      `NOVA OFERTA DE CORRIDA DISPONÍVEL! (${order.code})`,
       {
         body: `${typeLabel}${distanceText} • ${order.pickupNeighborhood} → ${order.destinationNeighborhood} • ${formatBRL(order.basePayout)}`,
         icon: '/pwa-192x192.png',

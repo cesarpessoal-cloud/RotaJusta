@@ -246,6 +246,21 @@ export function isOrderCompatibleWithVehicle(
   return true;
 }
 
+export function isOrderReadyForCourierOffer(order: Order): boolean {
+  if (order.status !== 'Aguardando' || Boolean(order.assignedCourierId)) {
+    return false;
+  }
+  if (order.storefrontOrder) {
+    return (
+      order.paymentStatus === 'pago_lojista' ||
+      order.paymentStatus === 'repassado' ||
+      order.financialStatus === 'retido_em_custodia' ||
+      order.financialStatus === 'liberado_split'
+    );
+  }
+  return true;
+}
+
 export function getVehicleCompatibilityLabel(vehicleType?: VehicleType): string {
   switch (vehicleType) {
     case 'Bike':
