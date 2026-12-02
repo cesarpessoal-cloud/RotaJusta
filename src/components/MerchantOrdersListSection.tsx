@@ -892,6 +892,19 @@ export function MerchantOrdersListSection({
                             return (
                               <div className="flex flex-wrap items-center gap-2">
                                 {!isBuyerPurchase && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onPrintLabel(order)}
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-zinc-950 px-3 py-1.5 text-xs font-bold text-white hover:bg-zinc-800 whitespace-nowrap"
+                                  >
+                                    <Printer
+                                      className="h-3.5 w-3.5"
+                                      aria-hidden="true"
+                                    />
+                                    <span>Imprimir Comanda / Etiqueta</span>
+                                  </button>
+                                )}
+                                {!isBuyerPurchase && (
                                   <a
                                     href={shareWhatsAppUrl}
                                     target="_blank"

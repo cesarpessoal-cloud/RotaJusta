@@ -2414,15 +2414,15 @@ export async function fetchDeliveriesForMerchant(
       );
     }
   }
-  if (cleanPhoneDigits.length >= 8) {
-    const tail8 = cleanPhoneDigits.slice(-8);
+  if (cleanPhoneDigits.length >= 4) {
+    const tail4 = cleanPhoneDigits.slice(-4);
     if (buyerCols.includes('buyer_phone')) {
       orFilters.push(
-        `buyer_phone.ilike.${quotePostgrestOrValue(`%${tail8}%`)}`
+        `buyer_phone.ilike.${quotePostgrestOrValue(`%${tail4}%`)}`
       );
     }
     orFilters.push(
-      `source_channel.ilike.${quotePostgrestOrValue(`%[BPHONE:%${tail8}%`)}`
+      `source_channel.ilike.${quotePostgrestOrValue(`%[BPHONE:%${tail4}%`)}`
     );
   }
 
@@ -2458,7 +2458,7 @@ export async function fetchDeliveriesForMerchant(
       .from('deliveries')
       .select('*')
       .order('created_at', { ascending: false })
-      .limit(250);
+      .limit(1000);
 
     if (fallbackRes.error) {
       if (deliveryRows.length === 0) {
@@ -4826,7 +4826,12 @@ export async function markArrivedAtDeliveryInSupabase(params: {
     .slice(-8)
     .join(' ');
 
-  const baseSource = rawExistingSource
+  const hasColTag = /\[COL:[^\]]+\]/.test(rawExistingSource);
+  const sourceWithCollection = hasColTag
+    ? rawExistingSource
+    : `${rawExistingSource} [COL:${nowIso}]`.trim();
+
+  const baseSource = sourceWithCollection
     .replace(/\s*\[STG:[^\]]*\]/g, '')
     .replace(/\s*\[ARR:[^\]]*\]/g, '')
     .replace(/\s*\[AVISO:[^\]]*\]/g, '')
@@ -4844,6 +4849,7 @@ export async function markArrivedAtDeliveryInSupabase(params: {
 
   const arrivePayload = buildFilteredDeliveryPayload(
     {
+      collected_at: fallbackOrder?.collectedAt || nowIso,
       courier_notice: 'chegou_entrega',
       courier_notice_at: nowIso,
       arrived_at_delivery_at: nowIso,
@@ -4898,7 +4904,12 @@ export async function markArrivedAtDeliveryInSupabase(params: {
   );
   return {
     ...normalized,
+    status:
+      normalized.status === 'Em Rota'
+        ? 'Coletado / Retirado'
+        : normalized.status,
     courierStage: 'chegou_no_local',
+    collectedAt: normalized.collectedAt || fallbackOrder?.collectedAt || nowIso,
     arrivedAtDeliveryAt: normalized.arrivedAtDeliveryAt || nowIso,
     courierQuickNotice: normalized.courierQuickNotice || fallbackNotice,
     courierNoticeHistory:
@@ -5200,7 +5211,6 @@ export async function completeDeliveryInSupabase(
   }
 
   const dbRow = existingRow as DbDeliveryRow;
-  const rawSource = String(dbRow.source_channel || 'Lojista Porto Alegre');
   const storedCode = resolvePersistedOrDerivedConfirmationCode(dbRow);
 
   const cleanInputCode = (confirmationCodeInput || '')
@@ -5228,6 +5238,10 @@ export async function completeDeliveryInSupabase(
   }
 
   const currentNormalized = normalizeOrderFromRows(dbRow, [], profileMap);
+  const rawSource = ensureEssentialSourceTags(
+    String(dbRow.source_channel || 'Lojista Porto Alegre'),
+    currentNormalized
+  );
   const storePayout = Number((currentNormalized.storePayout ?? 0).toFixed(2));
   const courierSplitPayout = Number(
     (
@@ -5338,10 +5352,13 @@ export async function completeDeliveryInSupabase(
   const stopsMap = await fetchStopsForDeliveries([
     (updatedDelivery as DbDeliveryRow).id,
   ]);
-  const normalized = normalizeOrderFromRows(
-    updatedDelivery as DbDeliveryRow,
-    stopsMap.get((updatedDelivery as DbDeliveryRow).id) || [],
-    profileMap
+  const normalized = mergeOrderMetadataFallback(
+    normalizeOrderFromRows(
+      updatedDelivery as DbDeliveryRow,
+      stopsMap.get((updatedDelivery as DbDeliveryRow).id) || [],
+      profileMap
+    ),
+    currentNormalized
   );
   return {
     ...normalized,

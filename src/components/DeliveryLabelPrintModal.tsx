@@ -132,13 +132,20 @@ export function DeliveryLabelPrintModal({
   const detectedCustomerPhone =
     formatBrPhoneDisplay(
       extractBrPhoneDigits(
-        order.storefrontOrder?.customerPhone ||
+        order.buyerPhone ||
+          order.storefrontOrder?.customerPhone ||
           primaryStop?.recipientNote ||
           primaryStop?.expectedRecipient
       )
     ) ||
+    order.buyerPhone ||
     order.storefrontOrder?.customerPhone ||
     'Não informado';
+  const buyerCpf = order.buyerCpf?.trim() || null;
+  const buyerEmail =
+    order.buyerEmail?.trim() ||
+    order.storefrontOrder?.customerEmail?.trim() ||
+    null;
 
   const isPaid =
     order.paymentStatus === 'pago_lojista' ||
@@ -342,6 +349,18 @@ export function DeliveryLabelPrintModal({
                       <span className="font-semibold">Telefone:</span>{' '}
                       <span className="font-mono">{detectedCustomerPhone}</span>
                     </p>
+                    {buyerCpf && (
+                      <p className="text-zinc-800">
+                        <span className="font-semibold">CPF:</span>{' '}
+                        <span className="font-mono">{buyerCpf}</span>
+                      </p>
+                    )}
+                    {buyerEmail && (
+                      <p className="text-zinc-800 break-all">
+                        <span className="font-semibold">E-mail:</span>{' '}
+                        <span>{buyerEmail}</span>
+                      </p>
+                    )}
                     {primaryStop && (
                       <>
                         <p className="text-zinc-900 leading-snug">
@@ -408,7 +427,7 @@ export function DeliveryLabelPrintModal({
             </div>
 
             {/* Itens e Valores do Pedido (separado do complemento do destinatário) */}
-            {order.storefrontOrder && order.storefrontOrder.items.length > 0 && (
+            {order.storefrontOrder && order.storefrontOrder.items.length > 0 ? (
               <section className="border-b-2 border-dashed border-zinc-900 py-3 space-y-1.5">
                 <h3 className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-900">
                   Itens e Valores do Pedido
@@ -448,6 +467,61 @@ export function DeliveryLabelPrintModal({
                       {formatBRL(order.storefrontOrder.grandTotal)}
                     </span>
                   </div>
+                </div>
+              </section>
+            ) : (
+              <section className="border-b-2 border-dashed border-zinc-900 py-3 space-y-1 text-[11px] text-zinc-800">
+                <h3 className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-900">
+                  Resumo da Solicitação / Volumes
+                </h3>
+                <div className="flex justify-between">
+                  <span>Modalidade</span>
+                  <span className="font-semibold">
+                    {order.type === 'frete'
+                      ? 'Pequeno Frete'
+                      : order.type === 'rota'
+                      ? `Rota (${order.stops.length} paradas)`
+                      : 'Entrega Rápida'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span>Volumes / Distância</span>
+                  <span className="font-mono tabular-nums">
+                    {order.packageCount} vol · {order.distanceKm} km
+                  </span>
+                </div>
+                {order.freightDetails?.cargoDescription && (
+                  <p className="text-zinc-700">
+                    <span className="font-semibold">Carga:</span>{' '}
+                    {order.freightDetails.cargoDescription}
+                  </p>
+                )}
+                <div className="flex justify-between border-t border-zinc-300 pt-1 font-bold text-zinc-950">
+                  <span>Total da Entrega</span>
+                  <span className="font-mono tabular-nums">
+                    {formatBRL(order.grossTotal)}
+                  </span>
+                </div>
+              </section>
+            )}
+
+            {/* 4-Digit Delivery Confirmation Code */}
+            {order.confirmationCode && (
+              <section className="border-b-2 border-dashed border-zinc-900 py-3">
+                <div className="rounded border-2 border-zinc-950 bg-zinc-50 p-2.5 text-center space-y-0.5">
+                  <p className="text-[10px] font-extrabold uppercase tracking-widest text-zinc-800">
+                    Código de Confirmação de Entrega
+                  </p>
+                  <p
+                    className={`font-mono font-black tracking-[0.28em] text-zinc-950 tabular-nums ${
+                      printFormat === '80mm' ? 'text-2xl' : 'text-3xl'
+                    }`}
+                  >
+                    {order.confirmationCode}
+                  </p>
+                  <p className="text-[10px] text-zinc-700">
+                    Solicitar ao destinatário somente no ato do recebimento.
+                  </p>
                 </div>
               </section>
             )}

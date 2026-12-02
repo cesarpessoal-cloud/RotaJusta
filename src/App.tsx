@@ -105,6 +105,7 @@ import {
   extractBrPhoneDigits,
   getQuickNoticeMessage,
   isOrderAssignedActive,
+  isOrderFinished,
   QUICK_NOTICE_META,
 } from './utils/quickNotice';
 import {
@@ -1056,12 +1057,17 @@ export default function App() {
             }
           }
 
+          const existingOrdersById = new Map(
+            ordersRef.current.map((o) => [o.id, o] as const)
+          );
           const enrichedById = new Map<string, Order>();
           for (const ord of merchantOrders) {
             const driver = ord.assignedCourierId
               ? profileMap.get(ord.assignedCourierId)
               : undefined;
-            const recentEntry = recentCheckoutOrdersRef.current.get(ord.id)?.order;
+            const prevEntry = existingOrdersById.get(ord.id);
+            const recentEntry =
+              recentCheckoutOrdersRef.current.get(ord.id)?.order || prevEntry;
             const withDriver = driver
               ? {
                   ...ord,
@@ -1100,6 +1106,8 @@ export default function App() {
                       recentEntry.confirmationCode,
                     storefrontOrder:
                       withDriver.storefrontOrder || recentEntry.storefrontOrder,
+                    storePayout:
+                      withDriver.storePayout || recentEntry.storePayout,
                     paymentStatus:
                       withDriver.paymentStatus === 'pendente_pagamento' &&
                       recentEntry.paymentStatus &&
@@ -1124,6 +1132,17 @@ export default function App() {
               matchesBuyerOrMerchantScope(recentOrder, user)
             ) {
               enrichedById.set(recentOrder.id, recentOrder);
+            }
+          }
+
+          // Preserva compras/pedidos concluídos já carregados na sessão caso uma consulta parcial omita registros antigos
+          for (const prevOrder of existingOrdersById.values()) {
+            if (
+              !enrichedById.has(prevOrder.id) &&
+              isOrderFinished(prevOrder.status) &&
+              matchesBuyerOrMerchantScope(prevOrder, user)
+            ) {
+              enrichedById.set(prevOrder.id, prevOrder);
             }
           }
 

@@ -1171,6 +1171,28 @@ export function CourierBoard({
                                   </button>
                                 )}
 
+                                <button
+                                  type="button"
+                                  disabled={isArriving}
+                                  onClick={() =>
+                                    void handleMarkArrivedClick(
+                                      order.id,
+                                      nextPendingStop?.sequence
+                                    )
+                                  }
+                                  className="min-h-[48px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-600 bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
+                                >
+                                  <MapPin
+                                    className="h-4 w-4 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                  <span>
+                                    {isArriving
+                                      ? 'Registrando chegada...'
+                                      : 'Cheguei no Destino'}
+                                  </span>
+                                </button>
+
                                 <a
                                   href={whatsappHref}
                                   target="_blank"
@@ -1197,7 +1219,8 @@ export function CourierBoard({
                                 {nextPendingStop && (
                                   <p className="text-[11px] text-emerald-900">
                                     Destino: <strong>{nextPendingStop.address}</strong> (
-                                    {nextPendingStop.neighborhood})
+                                    {nextPendingStop.neighborhood}) · Ao chegar, toque em{' '}
+                                    <strong>Cheguei</strong> para liberar a confirmação final.
                                   </p>
                                 )}
                               </div>
@@ -1220,8 +1243,8 @@ export function CourierBoard({
                                   />
                                   <span>
                                     {isArriving
-                                      ? 'Notificando comprador...'
-                                      : 'Cheguei no Local de Entrega'}
+                                      ? 'Registrando chegada...'
+                                      : 'Cheguei'}
                                   </span>
                                 </button>
 
@@ -1241,6 +1264,17 @@ export function CourierBoard({
                             </div>
                           ) : (
                             <div className="rounded-xl border-2 border-emerald-400 bg-emerald-50/70 p-4 space-y-3">
+                              <div className="rounded-lg border border-emerald-300 bg-emerald-100/80 px-3 py-1.5 text-[11px] font-bold text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+                                <span>
+                                  ✓ Chegada registrada no local de entrega
+                                  {order.arrivedAtDeliveryAt
+                                    ? ` (${formatShortTimeBR(order.arrivedAtDeliveryAt)})`
+                                    : ''}
+                                </span>
+                                <span className="text-emerald-800 font-semibold">
+                                  Pedido ativo até validar o código
+                                </span>
+                              </div>
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <label
                                   htmlFor={`inline-code-${order.id}`}
