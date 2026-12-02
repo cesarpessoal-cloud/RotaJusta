@@ -20,6 +20,7 @@ import {
   Package,
   PackageCheck,
   QrCode,
+  RefreshCw,
   ShieldCheck,
   ShoppingBag,
   Trash2,
@@ -85,7 +86,7 @@ import {
   getEffectiveBikeRadiusKm,
   getPropulsionOptionsForVehicle,
   getVehicleCompatibilityLabel,
-  sortCompatibleOrdersForVehicle,
+  isOrderCompatibleWithVehicle,
   VEHICLE_CATEGORIES,
 } from '../utils/vehicleCompatibility';
 import { CourierAvatar, VehiclePlateBadge } from './CourierAvatar';
@@ -132,6 +133,7 @@ interface CourierBoardProps {
   onUpdateBikeRadius: (courierId: string, radiusKm: number | null) => Promise<void>;
   onToggleOnlineStatus: (courierId: string, isOnline: boolean) => Promise<void>;
   onTestSoundAlert: () => Promise<void>;
+  onRefreshOffers?: () => Promise<void> | void;
   onUpdateCourierPixKey: (courierId: string, pixKey: string) => Promise<void>;
   onConfirmCourierPixReceipt: (orderId: string) => Promise<void>;
   onCourierProfileUpdated?: (updated: Profile) => void;
@@ -162,6 +164,7 @@ export function CourierBoard({
   onUpdateBikeRadius,
   onToggleOnlineStatus,
   onTestSoundAlert,
+  onRefreshOffers,
   onUpdateCourierPixKey,
   onConfirmCourierPixReceipt,
   onCourierProfileUpdated,
@@ -196,6 +199,7 @@ export function CourierBoard({
   const [sendingNoticeKey, setSendingNoticeKey] = useState<string | null>(null);
   const [isTogglingOnline, setIsTogglingOnline] = useState(false);
   const [isTestingSound, setIsTestingSound] = useState(false);
+  const [isRefreshingOffers, setIsRefreshingOffers] = useState(false);
   const [acceptingOrderId, setAcceptingOrderId] = useState<string | null>(null);
 
   // Financeiro & Pix states
@@ -306,27 +310,36 @@ export function CourierBoard({
 
   const compatibleAvailableOrders = useMemo(() => {
     if (!activeCourier || !activeCourier.isOnline) return [];
-    return sortCompatibleOrdersForVehicle(
-      allWaitingOrders,
-      activeCourier.vehicleType,
-      activeCourier.bikeMaxRadiusKm
+    const unassigned = allWaitingOrders.filter(
+      (o) => o.status === 'Aguardando' && !o.assignedCourierId
     );
+    return [...unassigned].sort((a, b) => {
+      const aCompat = isOrderCompatibleWithVehicle(
+        a.type,
+        activeCourier.vehicleType,
+        a.distanceKm,
+        activeCourier.bikeMaxRadiusKm,
+        a.requestedVehicle
+      );
+      const bCompat = isOrderCompatibleWithVehicle(
+        b.type,
+        activeCourier.vehicleType,
+        b.distanceKm,
+        activeCourier.bikeMaxRadiusKm,
+        b.requestedVehicle
+      );
+      if (aCompat && !bCompat) return -1;
+      if (!aCompat && bCompat) return 1;
+      if (activeCourier.vehicleType === 'Utilitário / Picape / Van') {
+        if (a.type === 'frete' && b.type !== 'frete') return -1;
+        if (a.type !== 'frete' && b.type === 'frete') return 1;
+      }
+      return 0;
+    });
   }, [allWaitingOrders, activeCourier]);
 
-  const exceededBikeRadiusCount = useMemo(() => {
-    if (!activeCourier?.isOnline || !isBike || effectiveBikeRadius === null) {
-      return 0;
-    }
-    return allWaitingOrders.filter(
-      (o) =>
-        o.type === 'rapida' &&
-        (!o.requestedVehicle || o.requestedVehicle === 'Bike') &&
-        (o.distanceKm ?? 1) > effectiveBikeRadius
-    ).length;
-  }, [activeCourier?.isOnline, isBike, effectiveBikeRadius, allWaitingOrders]);
-
-  const hiddenIncompatibleCount =
-    allWaitingOrders.length - compatibleAvailableOrders.length;
+  const exceededBikeRadiusCount = 0;
+  const hiddenIncompatibleCount = 0;
 
   const myActiveOrders = useMemo(() => {
     if (!activeCourier) return [];
@@ -1599,29 +1612,50 @@ export function CourierBoard({
             </section>
           ) : (
             <section className="space-y-4">
-              <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
                 <div>
                   <h2 className="font-display text-lg sm:text-xl font-bold text-zinc-900">
-                    Ofertas Disponíveis em Porto Alegre
+                    Ofertas Disponíveis em Tempo Real
                   </h2>
                   <p className="text-xs text-zinc-500">
-                    Filtradas exclusivamente para{' '}
-                    {formatVehicleModalDisplayName(activeCourier.vehicleType)}
-                    {isBike
-                      ? ` · Raio ${
-                          effectiveBikeRadius === null
-                            ? 'Sem limite'
-                            : `até ${effectiveBikeRadius} km`
-                        }`
-                      : ''}
+                    Exibindo todas as corridas com status disponível (sem motorista atribuído), sem restrição de cidade ou raio em modo de teste.
                     {hiddenIncompatibleCount > 0
-                      ? ` · ${hiddenIncompatibleCount} incompatível(is) oculta(s)`
+                      ? ` · ${hiddenIncompatibleCount} oculta(s)`
                       : ''}
                   </p>
                 </div>
-                <span className="font-mono text-xs font-semibold text-zinc-600 tabular-nums">
-                  {compatibleAvailableOrders.length} oferta(s)
-                </span>
+                <div className="flex items-center gap-2.5 self-start sm:self-auto">
+                  {onRefreshOffers && (
+                    <button
+                      type="button"
+                      disabled={isRefreshingOffers}
+                      onClick={async () => {
+                        setIsRefreshingOffers(true);
+                        try {
+                          await onRefreshOffers();
+                        } finally {
+                          setIsRefreshingOffers(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 text-emerald-600 ${
+                          isRefreshingOffers ? 'animate-spin' : ''
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {isRefreshingOffers
+                          ? 'Atualizando...'
+                          : 'Atualizar Ofertas'}
+                      </span>
+                    </button>
+                  )}
+                  <span className="font-mono text-xs font-semibold text-zinc-600 tabular-nums">
+                    {compatibleAvailableOrders.length} oferta(s)
+                  </span>
+                </div>
               </div>
 
               {compatibleAvailableOrders.length === 0 ? (

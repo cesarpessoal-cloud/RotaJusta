@@ -20,6 +20,7 @@ import {
   Package,
   PackageCheck,
   Plus,
+  Printer,
   QrCode,
   Search,
   Send,
@@ -116,6 +117,7 @@ import { EvBadge, FreightBadge, OrderStatusBadge, PaymentStatusBadge, Propulsion
 import { MapStopPoint, PortoAlegreMap } from './PortoAlegreMap';
 import { PixQrCodeSettlement } from './PixQrCodeSettlement';
 import { OrderRatingBox, RatingBadge } from './RatingWidgets';
+import { DeliveryLabelPrintModal } from './DeliveryLabelPrintModal';
 import { MerchantFleetTab } from './MerchantFleetTab';
 import { MerchantVitrineTab } from './MerchantVitrineTab';
 
@@ -381,6 +383,12 @@ export function MerchantPanel({
   const [autoFallbackNotice, setAutoFallbackNotice] = useState<string | null>(
     null
   );
+  const [singleRecipientPhone, setSingleRecipientPhone] = useState<string>('');
+  const [lastCreatedOrder, setLastCreatedOrder] = useState<Order | null>(null);
+  const [printingLabelOrder, setPrintingLabelOrder] = useState<Order | null>(
+    null
+  );
+  const [submissionAlertError, setSubmissionAlertError] = useState<string>('');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const scopedOwnerId = lockedMerchant?.id || activeMerchant?.id || '';
@@ -969,6 +977,7 @@ export function MerchantPanel({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+    setSubmissionAlertError('');
 
     if (!pickupAddr.street.trim()) {
       setFormError('Informe a rua e endereço de coleta em Porto Alegre.');
@@ -1035,6 +1044,16 @@ export function MerchantPanel({
               1
             );
       const stopId = crypto.randomUUID();
+      const phoneNoteChunk = singleRecipientPhone.trim()
+        ? `Tel: ${singleRecipientPhone.trim()}`
+        : '';
+      const combinedNote =
+        orderType === 'frete'
+          ? [phoneNoteChunk, cargoDescription.trim(), accessNote.trim()]
+              .filter(Boolean)
+              .join(' · ')
+          : [phoneNoteChunk, recipientNote.trim()].filter(Boolean).join(' · ');
+
       stops = [
         {
           id: stopId,
@@ -1043,12 +1062,7 @@ export function MerchantPanel({
           address: singleDestinationFormatted,
           neighborhood: destNeighborhoodValue,
           expectedRecipient: singleRecipientName.trim() || undefined,
-          recipientNote:
-            orderType === 'frete'
-              ? [cargoDescription.trim(), accessNote.trim()]
-                  .filter(Boolean)
-                  .join(' · ')
-              : recipientNote.trim() || undefined,
+          recipientNote: combinedNote || undefined,
           lat: coords.lat,
           lng: coords.lng,
           delivered: false,
@@ -1169,14 +1183,18 @@ export function MerchantPanel({
     try {
       const result = await onCreateOrder(newOrder);
       if (result.order) {
+        setLastCreatedOrder(result.order);
         setExpandedOrderId(result.order.id);
-        if (onOpenOrderTracking && (isPfAccount || orderType === 'frete')) {
+        setSingleRecipientPhone('');
+        if (onOpenOrderTracking && isPfAccount) {
           onOpenOrderTracking(result.order.code);
         }
       } else {
-        setFormError(
-          result.errorMessage || 'Não foi possível salvar o pedido no Supabase.'
-        );
+        const errMsg =
+          result.errorMessage ||
+          'Não foi possível salvar o pedido no Supabase.';
+        setFormError(errMsg);
+        setSubmissionAlertError(errMsg);
       }
     } finally {
       setIsSubmitting(false);
@@ -1494,6 +1512,83 @@ export function MerchantPanel({
           </div>
         </button>
       </section>
+
+      {submissionAlertError && (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-2xl border-2 border-red-300 bg-red-50 p-4 text-red-900 shadow-xs sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle
+              className="mt-0.5 h-5 w-5 text-red-600 shrink-0"
+              aria-hidden="true"
+            />
+            <div className="space-y-0.5 text-xs sm:text-sm">
+              <p className="font-bold">
+                Erro ao gravar corrida no Supabase
+              </p>
+              <p className="text-red-800">{submissionAlertError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSubmissionAlertError('')}
+            className="self-end sm:self-center rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
+          >
+            Dispensar
+          </button>
+        </div>
+      )}
+
+      {lastCreatedOrder && (
+        <div
+          role="status"
+          className="flex flex-col gap-3 rounded-2xl border-2 border-emerald-300 bg-emerald-50 p-4 text-emerald-950 shadow-xs sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-3">
+            <CheckCircle2
+              className="mt-0.5 h-5 w-5 text-emerald-600 shrink-0"
+              aria-hidden="true"
+            />
+            <div className="space-y-0.5 text-xs sm:text-sm">
+              <p className="font-bold">
+                Solicitação <span className="font-mono">{lastCreatedOrder.code}</span> confirmada e publicada!
+              </p>
+              <p className="text-emerald-900">
+                A entrega foi gravada no Supabase e já está disponível no mural dos entregadores online.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPrintingLabelOrder(lastCreatedOrder)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-950 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-zinc-800"
+            >
+              <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Imprimir Comanda / Etiqueta</span>
+            </button>
+            {onOpenOrderTracking && (
+              <button
+                type="button"
+                onClick={() => onOpenOrderTracking(lastCreatedOrder.code)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Acompanhar Rastreio</span>
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="Fechar confirmação"
+              onClick={() => setLastCreatedOrder(null)}
+              className="rounded-lg p-1.5 text-emerald-700 hover:bg-emerald-100"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Form + Live Map Preview & Transparent Pricing Breakdown */}
       <section className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
@@ -2054,21 +2149,39 @@ export function MerchantPanel({
               </div>
 
               {orderType === 'rapida' ? (
-                <div>
-                  <label
-                    htmlFor="recipient-note"
-                    className="block text-xs font-semibold text-zinc-700 mb-1.5"
-                  >
-                    Observação / Complemento
-                  </label>
-                  <input
-                    id="recipient-note"
-                    type="text"
-                    value={recipientNote}
-                    onChange={(e) => setRecipientNote(e.target.value)}
-                    placeholder="Ex: Apto 402 · Entregar na portaria / Frágil"
-                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
-                  />
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="recipient-phone"
+                      className="block text-xs font-semibold text-zinc-700 mb-1.5"
+                    >
+                      Telefone / WhatsApp do Cliente (opcional)
+                    </label>
+                    <input
+                      id="recipient-phone"
+                      type="tel"
+                      value={singleRecipientPhone}
+                      onChange={(e) => setSingleRecipientPhone(e.target.value)}
+                      placeholder="Ex: (51) 99999-0000"
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="recipient-note"
+                      className="block text-xs font-semibold text-zinc-700 mb-1.5"
+                    >
+                      Observação / Complemento
+                    </label>
+                    <input
+                      id="recipient-note"
+                      type="text"
+                      value={recipientNote}
+                      onChange={(e) => setRecipientNote(e.target.value)}
+                      placeholder="Ex: Apto 402 · Entregar na portaria / Frágil"
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -3193,6 +3306,15 @@ export function MerchantPanel({
 
                       <button
                         type="button"
+                        onClick={() => setPrintingLabelOrder(order)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-zinc-950 px-3 py-2 text-xs font-semibold text-white hover:bg-zinc-800 whitespace-nowrap"
+                      >
+                        <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Imprimir Comanda / Etiqueta</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() =>
                           setExpandedOrderId(isExpanded ? null : order.id)
                         }
@@ -3972,6 +4094,20 @@ export function MerchantPanel({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Printable Delivery Label / Comanda Modal */}
+      {printingLabelOrder && (
+        <DeliveryLabelPrintModal
+          order={printingLabelOrder}
+          merchantProfile={
+            lockedMerchant?.id === printingLabelOrder.merchantId
+              ? lockedMerchant
+              : merchants.find((m) => m.id === printingLabelOrder.merchantId) ||
+                activeMerchant
+          }
+          onClose={() => setPrintingLabelOrder(null)}
+        />
       )}
         </>
       )}

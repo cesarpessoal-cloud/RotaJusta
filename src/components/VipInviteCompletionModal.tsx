@@ -138,6 +138,10 @@ export function VipInviteCompletionModal({
     };
   }, [token]);
 
+  const normalizedEmailInput = normalizeEmail(emailInput);
+  const hasEmailTyped = normalizedEmailInput.length > 0;
+  const isEmailFormatValid = isValidEmail(normalizedEmailInput);
+
   const handleVehicleTypeChange = (nextVehicle: VehicleType) => {
     setVehicleType(nextVehicle);
     if (nextVehicle === 'Bike') {
@@ -201,8 +205,10 @@ export function VipInviteCompletionModal({
     }
 
     const cleanEmail = normalizeEmail(emailInput);
-    if (cleanEmail && !isValidEmail(cleanEmail)) {
-      setSubmitError('Informe um endereço de e-mail válido ou deixe em branco.');
+    if (!cleanEmail || !isValidEmail(cleanEmail)) {
+      setSubmitError(
+        'Informe um endereço de e-mail válido e obrigatório para ativar sua conta.'
+      );
       return;
     }
 
@@ -284,7 +290,7 @@ export function VipInviteCompletionModal({
       const activated = await completeVipInviteRegistrationInSupabase({
         token: invite.token,
         accessPin: cleanPin,
-        email: cleanEmail || undefined,
+        email: cleanEmail,
         cep: addressValue.cep,
         street: addressValue.street,
         number: addressValue.number,
@@ -525,7 +531,7 @@ export function VipInviteCompletionModal({
                 </div>
               </div>
 
-              {/* Password / 4-digit Access PIN + Optional Email */}
+              {/* Password / 4-digit Access PIN + Mandatory Email */}
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
                 <div>
                   <label
@@ -588,7 +594,7 @@ export function VipInviteCompletionModal({
                     htmlFor="vip-complete-email"
                     className="block text-xs font-semibold text-zinc-700 mb-1"
                   >
-                    E-mail (opcional)
+                    E-mail *
                   </label>
                   <div className="relative">
                     <Mail
@@ -598,12 +604,23 @@ export function VipInviteCompletionModal({
                     <input
                       id="vip-complete-email"
                       type="email"
+                      required
+                      aria-invalid={hasEmailTyped && !isEmailFormatValid}
                       value={emailInput}
                       onChange={(e) => setEmailInput(e.target.value)}
                       placeholder="nome@dominio.com"
-                      className="w-full rounded-lg border border-zinc-300 bg-white pl-9 pr-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
+                      className={`w-full rounded-lg border bg-white pl-9 pr-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none ${
+                        hasEmailTyped && !isEmailFormatValid
+                          ? 'border-red-400 focus:border-red-600'
+                          : 'border-zinc-300 focus:border-emerald-600'
+                      }`}
                     />
                   </div>
+                  {hasEmailTyped && !isEmailFormatValid && (
+                    <p className="mt-1 text-[11px] font-medium text-red-600">
+                      Informe um e-mail válido (ex.: nome@dominio.com).
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -959,6 +976,12 @@ export function VipInviteCompletionModal({
                 </p>
               )}
 
+              {!isEmailFormatValid && (
+                <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  Informe um e-mail válido no campo <strong>E-mail *</strong> para liberar a ativação da conta.
+                </p>
+              )}
+
               <div className="flex flex-col-reverse gap-2.5 sm:flex-row sm:items-center sm:justify-end pt-2">
                 <button
                   type="button"
@@ -970,8 +993,12 @@ export function VipInviteCompletionModal({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting || Boolean(uploadingDocKey)}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-60"
+                  disabled={
+                    isSubmitting ||
+                    Boolean(uploadingDocKey) ||
+                    !isEmailFormatValid
+                  }
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-6 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {isSubmitting ? (
                     <>

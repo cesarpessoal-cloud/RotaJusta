@@ -108,10 +108,7 @@ import {
   showBrowserDeliveryNotification,
   unlockAudioEngine,
 } from './utils/soundAlert';
-import {
-  isOrderCompatibleWithVehicle,
-  normalizeCourierVehicleCategory,
-} from './utils/vehicleCompatibility';
+import { normalizeCourierVehicleCategory } from './utils/vehicleCompatibility';
 import { canAccessMerchantStorefront } from './utils/storefront';
 
 function getInitialTrackingCodeFromUrl(): string {
@@ -456,9 +453,45 @@ export default function App() {
     };
   }, [currentUser, loadLandingOnlineCouriersCount]);
 
-  // Supabase Realtime: monitora novas entregas ('aguardando'), atualizações de pedidos e status is_online
+  // Supabase Realtime: monitora novas entregas ('disponivel'/'aguardando'), atualizações de pedidos e status is_online
   useEffect(() => {
     if (!currentUser?.id || !isSupabaseConfigured) return;
+
+    const getOnlineTargetCourier = (activeUser: Profile | null) => {
+      if (!activeUser) return undefined;
+      const supervisedCourier =
+        activeUser.role === 'admin' && adminViewRef.current === 'entregador'
+          ? approvedCouriersRef.current.find(
+              (c) => c.id === activeCourierIdRef.current
+            )
+          : undefined;
+
+      if (activeUser.role === 'entregador' || activeUser.role === 'motorista') {
+        return activeUser.approvalStatus === 'Aprovado'
+          ? activeUser
+          : undefined;
+      }
+      return supervisedCourier;
+    };
+
+    const notifyCourierIfOnline = (
+      freshOrder: Order,
+      activeUser: Profile | null
+    ) => {
+      if (freshOrder.status !== 'Aguardando' || freshOrder.assignedCourierId) {
+        return;
+      }
+      if (seenRealtimeOrderIdsRef.current.has(freshOrder.id)) {
+        return;
+      }
+      const targetCourier = getOnlineTargetCourier(activeUser);
+      if (!targetCourier?.isOnline) return;
+
+      seenRealtimeOrderIdsRef.current.add(freshOrder.id);
+      setNewOfferBanner(freshOrder);
+      void playRotaJustaAlert();
+      showBrowserDeliveryNotification(freshOrder);
+    };
 
     const channel = supabase
       .channel(`rotajusta-realtime-${currentUser.id}`)
@@ -466,11 +499,19 @@ export default function App() {
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'deliveries' },
         (payload) => {
-          const row = payload.new as { id?: string; status?: string } | null;
+          const row = payload.new as {
+            id?: string;
+            status?: string;
+            driver_id?: string | null;
+          } | null;
           if (!row?.id) return;
           const deliveryId = row.id;
+          const rowStatus = (row.status || '').toLowerCase().trim();
           const isWaiting =
-            (row.status || '').toLowerCase() === 'aguardando';
+            (rowStatus === 'disponivel' ||
+              rowStatus === 'disponível' ||
+              rowStatus === 'aguardando') &&
+            !row.driver_id;
 
           // Aguarda brevemente as paradas (delivery_stops) serem gravadas logo após deliveries
           window.setTimeout(async () => {
@@ -479,10 +520,20 @@ export default function App() {
                 profilesRef.current.length > 0
                   ? profilesRef.current
                   : approvedCouriersRef.current;
-              const freshOrder = await fetchDeliveryByIdWithStops(
+              let freshOrder = await fetchDeliveryByIdWithStops(
                 deliveryId,
                 knownProfiles
               );
+              if (freshOrder && freshOrder.stops.length === 0) {
+                await new Promise((resolve) => window.setTimeout(resolve, 420));
+                const retried = await fetchDeliveryByIdWithStops(
+                  deliveryId,
+                  knownProfiles
+                );
+                if (retried) {
+                  freshOrder = retried;
+                }
+              }
               if (!freshOrder) return;
 
               const activeUser = currentUserRef.current;
@@ -499,7 +550,10 @@ export default function App() {
                   : [freshOrder, ...prev]
               );
 
-              if (isWaiting && freshOrder.status === 'Aguardando') {
+              if (
+                (isWaiting || freshOrder.status === 'Aguardando') &&
+                !freshOrder.assignedCourierId
+              ) {
                 setWaitingOrders((prev) =>
                   prev.some((o) => o.id === freshOrder.id)
                     ? prev.map((o) =>
@@ -507,50 +561,12 @@ export default function App() {
                       )
                     : [freshOrder, ...prev]
                 );
-
-                if (seenRealtimeOrderIdsRef.current.has(freshOrder.id)) {
-                  return;
-                }
-                seenRealtimeOrderIdsRef.current.add(freshOrder.id);
-
-                if (!activeUser) return;
-
-                const supervisedCourier =
-                  activeUser.role === 'admin' &&
-                  adminViewRef.current === 'entregador'
-                    ? approvedCouriersRef.current.find(
-                        (c) => c.id === activeCourierIdRef.current
-                      )
-                    : undefined;
-
-                const targetCourier =
-                  activeUser.role === 'entregador' ||
-                  activeUser.role === 'motorista'
-                    ? activeUser.approvalStatus === 'Aprovado'
-                      ? activeUser
-                      : undefined
-                    : supervisedCourier;
-
-                if (
-                  targetCourier &&
-                  targetCourier.isOnline &&
-                  isOrderCompatibleWithVehicle(
-                    freshOrder.type,
-                    targetCourier.vehicleType,
-                    freshOrder.distanceKm,
-                    targetCourier.bikeMaxRadiusKm,
-                    freshOrder.requestedVehicle
-                  )
-                ) {
-                  setNewOfferBanner(freshOrder);
-                  void playRotaJustaAlert();
-                  showBrowserDeliveryNotification(freshOrder);
-                }
+                notifyCourierIfOnline(freshOrder, activeUser);
               }
             } catch {
               // Ignora erros transitórios de fetch em segundo plano
             }
-          }, 480);
+          }, 420);
         }
       )
       .on(
@@ -619,7 +635,10 @@ export default function App() {
                   : [updatedOrder, ...prev]
               );
 
-              if (updatedOrder.status === 'Aguardando') {
+              if (
+                updatedOrder.status === 'Aguardando' &&
+                !updatedOrder.assignedCourierId
+              ) {
                 setWaitingOrders((prev) =>
                   prev.some((o) => o.id === updatedOrder.id)
                     ? prev.map((o) =>
@@ -627,9 +646,13 @@ export default function App() {
                       )
                     : [updatedOrder, ...prev]
                 );
+                notifyCourierIfOnline(updatedOrder, activeUser);
               } else {
                 setWaitingOrders((prev) =>
                   prev.filter((o) => o.id !== updatedOrder.id)
+                );
+                setNewOfferBanner((prev) =>
+                  prev?.id === updatedOrder.id ? null : prev
                 );
               }
 
@@ -1377,6 +1400,47 @@ export default function App() {
     [profiles]
   );
 
+  const handleRefreshWaitingOffers = useCallback(
+    async (silent = false) => {
+      if (!isSupabaseConfigured) return;
+      try {
+        const knownProfiles =
+          profilesRef.current.length > 0
+            ? profilesRef.current
+            : approvedCouriersRef.current;
+        const freshWaiting = await fetchWaitingDeliveries(knownProfiles);
+        setWaitingOrders(freshWaiting);
+        if (freshWaiting.length > 0) {
+          setOrders((prev) => {
+            const existingMap = new Map(prev.map((o) => [o.id, o]));
+            for (const w of freshWaiting) {
+              existingMap.set(w.id, w);
+            }
+            return Array.from(existingMap.values()).sort(
+              (a, b) =>
+                new Date(b.createdAt).getTime() -
+                new Date(a.createdAt).getTime()
+            );
+          });
+        }
+        if (!silent) {
+          showToast(
+            `${freshWaiting.length} oferta(s) disponível(is) atualizada(s) do Supabase.`
+          );
+        }
+      } catch (err) {
+        if (!silent) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Erro ao atualizar ofertas disponíveis.';
+          showToast(`Erro Supabase: ${msg}`);
+        }
+      }
+    },
+    [showToast]
+  );
+
   const handleToggleOnlineStatus = async (
     courierId: string,
     nextOnline: boolean
@@ -1410,6 +1474,9 @@ export default function App() {
       );
       if (currentUser.id === courierId) {
         setCurrentUser(updated);
+      }
+      if (nextOnline) {
+        await handleRefreshWaitingOffers(true);
       }
       showToast(
         nextOnline
@@ -1537,21 +1604,6 @@ export default function App() {
       waitingOrders.find((o) => o.id === orderId) ||
       orders.find((o) => o.id === orderId);
     if (!targetOrder || targetOrder.status !== 'Aguardando') return;
-
-    if (
-      !isOrderCompatibleWithVehicle(
-        targetOrder.type,
-        courier.vehicleType,
-        targetOrder.distanceKm,
-        courier.bikeMaxRadiusKm,
-        targetOrder.requestedVehicle
-      )
-    ) {
-      showToast(
-        `Pedido incompatível com seu veículo (${courier.vehicleType || 'não informado'}) ou acima do raio máximo configurado.`
-      );
-      return;
-    }
 
     const propulsion = courier.propulsion || 'Combustão';
     const settlement = getCourierSettlementForOrder(
@@ -2606,6 +2658,7 @@ export default function App() {
                 onUpdateBikeRadius={handleUpdateBikeRadius}
                 onToggleOnlineStatus={handleToggleOnlineStatus}
                 onTestSoundAlert={handleTestSoundAlert}
+                onRefreshOffers={() => handleRefreshWaitingOffers(false)}
                 onUpdateCourierPixKey={handleUpdateCourierPixKey}
                 onConfirmCourierPixReceipt={handleConfirmCourierPixReceipt}
                 onCourierProfileUpdated={(updated) =>
@@ -2766,6 +2819,7 @@ export default function App() {
                 onUpdateBikeRadius={handleUpdateBikeRadius}
                 onToggleOnlineStatus={handleToggleOnlineStatus}
                 onTestSoundAlert={handleTestSoundAlert}
+                onRefreshOffers={() => handleRefreshWaitingOffers(false)}
                 onUpdateCourierPixKey={handleUpdateCourierPixKey}
                 onConfirmCourierPixReceipt={handleConfirmCourierPixReceipt}
                 onCourierProfileUpdated={(updated) =>

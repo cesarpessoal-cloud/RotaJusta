@@ -85,3 +85,78 @@
     animation: none !important;
   }
 }
+
+/* Printable Delivery Label / Comanda (80mm Thermal & A4) */
+@page {
+  margin: 5mm;
+}
+
+@media print {
+  body.printing-delivery-label {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.printing-delivery-label > #root {
+    display: none !important;
+  }
+
+  body.printing-delivery-label .delivery-label-modal-overlay {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    overflow: visible !important;
+    background: transparent !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    backdrop-filter: none !important;
+  }
+
+  body.printing-delivery-label .delivery-label-modal-chrome {
+    position: static !important;
+    max-width: none !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+
+  body.printing-delivery-label .delivery-label-scroll-area {
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body.printing-delivery-label .no-print {
+    display: none !important;
+  }
+
+  body.printing-delivery-label .delivery-label-sheet {
+    box-shadow: none !important;
+    margin: 0 auto !important;
+    border: 1.5px solid #000000 !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  body.printing-delivery-label .delivery-label-sheet.format-80mm {
+    width: 72mm !important;
+    max-width: 72mm !important;
+    padding: 3mm !important;
+  }
+
+  body.printing-delivery-label .delivery-label-sheet.format-a4 {
+    width: 100% !important;
+    max-width: 188mm !important;
+    padding: 8mm !important;
+  }
+}

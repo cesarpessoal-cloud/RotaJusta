@@ -72,7 +72,11 @@ export type DbApprovalStatus =
   | 'em_analise_documentos'
   | 'aprovado'
   | 'bloqueado';
-export type DbDeliveryStatus = 'aguardando' | 'em_rota' | 'entregue';
+export type DbDeliveryStatus =
+  | 'disponivel'
+  | 'aguardando'
+  | 'em_rota'
+  | 'entregue';
 export type DbStopStatus = 'pendente' | 'entregue';
 
 interface DbProfileRow {
@@ -338,6 +342,13 @@ function isStatusCheckConstraintError(
 
 export function mapDbStatusToOrderStatus(status?: string | null): OrderStatus {
   const normalized = (status || '').toLowerCase().trim();
+  if (
+    normalized === 'disponivel' ||
+    normalized === 'disponível' ||
+    normalized === 'aguardando'
+  ) {
+    return 'Aguardando';
+  }
   if (
     normalized === 'coletado' ||
     normalized === 'retirado' ||
@@ -1625,7 +1636,8 @@ export async function fetchWaitingDeliveries(
   const { data, error } = await supabase
     .from('deliveries')
     .select('*')
-    .eq('status', 'aguardando')
+    .in('status', ['disponivel', 'aguardando'])
+    .is('driver_id', null)
     .order('created_at', { ascending: false });
 
   if (error) {
@@ -2490,7 +2502,7 @@ export async function fetchPublicOrderTrackingByCode(
   const normalizedSuffix = raw
     .toUpperCase()
     .replace(/^#/, '')
-    .replace(/^RS-?/, '')
+    .replace(/^(RS|RJ)-?/, '')
     .replace(/[^A-Z0-9]/g, '');
   if (!normalizedSuffix) return null;
 
@@ -2866,72 +2878,90 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
     driver_payout: order.basePayout,
     platform_fee: order.standardPlatformFee,
     total_price: order.grossTotal,
-    status: 'aguardando' as DbDeliveryStatus,
+    status: 'disponivel' as DbDeliveryStatus,
     payment_status: 'pendente_pagamento' as PaymentStatus,
     driver_id: null,
     driver_name: null,
     source_channel: sourceChannelWithTags,
   };
 
-  const extendedPayload: Record<string, unknown> = {
-    ...basePayload,
-    payment_method: chosenMethod,
-    request_direction: order.flowDirection === 'receber' ? 'receive' : 'send',
-    pickup_scheduled_at: order.pickupSchedule?.readyAt
-      ? new Date(order.pickupSchedule.readyAt).toISOString()
-      : null,
-    pickup_deadline_at: order.pickupSchedule?.deadlineAt
-      ? new Date(order.pickupSchedule.deadlineAt).toISOString()
-      : null,
-  };
+  const insertDeliveryWithColumnsFallback = async (
+    statusToWrite: DbDeliveryStatus
+  ) => {
+    const payloadBase: Record<string, unknown> = {
+      ...basePayload,
+      status: statusToWrite,
+    };
+    const extendedPayload: Record<string, unknown> = {
+      ...payloadBase,
+      payment_method: chosenMethod,
+      request_direction: order.flowDirection === 'receber' ? 'receive' : 'send',
+      pickup_scheduled_at: order.pickupSchedule?.readyAt
+        ? new Date(order.pickupSchedule.readyAt).toISOString()
+        : null,
+      pickup_deadline_at: order.pickupSchedule?.deadlineAt
+        ? new Date(order.pickupSchedule.deadlineAt).toISOString()
+        : null,
+    };
 
-  let { data: insertedDelivery, error: deliveryError } = await supabase
-    .from('deliveries')
-    .insert(extendedPayload)
-    .select('*')
-    .single();
-
-  if (
-    deliveryError &&
-    (deliveryError.code === 'PGRST204' ||
-      deliveryError.code === '42703' ||
-      deliveryError.message.includes('payment_method') ||
-      deliveryError.message.includes('request_direction') ||
-      deliveryError.message.includes('pickup_scheduled_at') ||
-      deliveryError.message.includes('pickup_deadline_at'))
-  ) {
-    const fallbackSource =
-      chosenMethod === 'pix_plataforma'
-        ? `${sourceChannelWithTags} [PIX:plataforma]`
-        : sourceChannelWithTags;
-    const retryWithPaymentMethod = await supabase
+    const firstTry = await supabase
       .from('deliveries')
-      .insert({
-        ...basePayload,
-        payment_method: chosenMethod,
-      })
+      .insert(extendedPayload)
       .select('*')
       .single();
 
-    if (!retryWithPaymentMethod.error) {
-      insertedDelivery = retryWithPaymentMethod.data;
-      deliveryError = null;
-    } else {
-      const retryBase = await supabase
+    if (
+      firstTry.error &&
+      (firstTry.error.code === 'PGRST204' ||
+        firstTry.error.code === '42703' ||
+        firstTry.error.message.includes('payment_method') ||
+        firstTry.error.message.includes('request_direction') ||
+        firstTry.error.message.includes('pickup_scheduled_at') ||
+        firstTry.error.message.includes('pickup_deadline_at'))
+    ) {
+      const fallbackSource =
+        chosenMethod === 'pix_plataforma'
+          ? `${sourceChannelWithTags} [PIX:plataforma]`
+          : sourceChannelWithTags;
+      const retryWithPaymentMethod = await supabase
         .from('deliveries')
         .insert({
-          ...basePayload,
+          ...payloadBase,
+          payment_method: chosenMethod,
+        })
+        .select('*')
+        .single();
+
+      if (!retryWithPaymentMethod.error) {
+        return retryWithPaymentMethod;
+      }
+
+      return supabase
+        .from('deliveries')
+        .insert({
+          ...payloadBase,
           source_channel: fallbackSource,
         })
         .select('*')
         .single();
-      insertedDelivery = retryBase.data;
-      deliveryError = retryBase.error;
     }
+
+    return firstTry;
+  };
+
+  let { data: insertedDelivery, error: deliveryError } =
+    await insertDeliveryWithColumnsFallback('disponivel');
+
+  if (deliveryError && isStatusCheckConstraintError(deliveryError)) {
+    ({ data: insertedDelivery, error: deliveryError } =
+      await insertDeliveryWithColumnsFallback('aguardando'));
   }
 
-  if (deliveryError) {
-    throw new Error(deliveryError.message);
+  if (deliveryError || !insertedDelivery) {
+    throw new Error(
+      deliveryError?.message ||
+        'Não foi possível gravar a corrida no banco de dados Supabase.'
+    );
   }
 
   const stopPayloads = order.stops.map((stop) => ({
@@ -3016,7 +3046,8 @@ export async function acceptDeliveryInSupabase(
       driver_payout: settlement.netPayout,
     })
     .eq('id', order.id)
-    .eq('status', 'aguardando')
+    .in('status', ['disponivel', 'aguardando'])
+    .is('driver_id', null)
     .select('*')
     .single();
 
@@ -3107,7 +3138,7 @@ export async function upgradeWaitingOrderVehicleInSupabase(params: {
       source_channel: nextSource.trim(),
     })
     .eq('id', order.id)
-    .eq('status', 'aguardando')
+    .in('status', ['disponivel', 'aguardando'])
     .select('*')
     .single();
 
@@ -4671,9 +4702,12 @@ export async function completeVipInviteRegistrationInSupabase(
   }
 
   const cleanEmail = normalizeEmail(input.email || '');
-  if (cleanEmail) {
-    await assertEmailIsAvailable(cleanEmail, invite.id);
+  if (!cleanEmail || !isValidEmail(cleanEmail)) {
+    throw new Error(
+      'Informe um endereço de e-mail válido e obrigatório (ex.: nome@dominio.com).'
+    );
   }
+  await assertEmailIsAvailable(cleanEmail, invite.id);
 
   const normalizedPhone = normalizeBrPhoneForStorage(invite.whatsapp);
   const phoneVariants = formatBrPhoneVariants(normalizedPhone);
@@ -4783,7 +4817,7 @@ export async function completeVipInviteRegistrationInSupabase(
   const baseUpdate: Record<string, unknown> = {
     name: resolvedPersonType === 'PJ' ? resolvedStoreName : invite.name,
     phone: normalizedPhone,
-    email: cleanEmail || null,
+    email: cleanEmail,
     role: resolvedRole,
     person_type: resolvedPersonType,
     document_number: docDigits || null,
