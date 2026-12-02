@@ -6,6 +6,7 @@ import {
   CourierQuickNotice,
   CourierQuickNoticeType,
   DeliveryStop,
+  FinancialCustodyStatus,
   MerchantStorefrontConfig,
   Order,
   OrderFlowDirection,
@@ -146,7 +147,124 @@ interface DbDeliveryRow {
   driver_id: string | null;
   driver_name: string | null;
   source_channel: string | null;
+  codigo_confirmacao?: string | null;
+  valor_loja?: number | null;
+  valor_entregador?: number | null;
+  comissao_plataforma?: number | null;
+  status_financeiro?: string | null;
+  asaas_split_response?: string | null;
   created_at?: string | null;
+}
+
+export function generateConfirmationCode4Digits(): string {
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    const arr = new Uint32Array(1);
+    window.crypto.getRandomValues(arr);
+    return String(1000 + (arr[0] % 9000));
+  }
+  return String(Math.floor(1000 + Math.random() * 9000));
+}
+
+function normalizeFinancialCustodyStatus(
+  rawStatus?: string | null,
+  paymentStatus?: PaymentStatus,
+  orderStatus?: OrderStatus
+): FinancialCustodyStatus {
+  const clean = (rawStatus || '').trim().toLowerCase();
+  if (clean === 'liberado_split') return 'liberado_split';
+  if (clean === 'retido_em_custodia') return 'retido_em_custodia';
+  if (clean === 'aguardando_pagamento') return 'aguardando_pagamento';
+  if (orderStatus === 'Entregue' && paymentStatus === 'repassado') {
+    return 'liberado_split';
+  }
+  if (paymentStatus === 'pago_lojista') {
+    return 'retido_em_custodia';
+  }
+  return 'aguardando_pagamento';
+}
+
+function replaceOrAppendSourceTag(
+  rawSource: string,
+  pattern: RegExp,
+  nextTag: string
+): string {
+  const stripped = rawSource.replace(pattern, '').replace(/\s+/g, ' ').trim();
+  return `${stripped} ${nextTag}`.trim();
+}
+
+export async function triggerAsaasSplitPayout(params: {
+  orderId: string;
+  orderCode: string;
+  storePayout: number;
+  courierSplitPayout: number;
+  platformCommission: number;
+  courierPixKey?: string | null;
+  merchantId?: string;
+}): Promise<{ dispatched: boolean; statusLabel: string; releasedAt: string }> {
+  const releasedAt = new Date().toISOString();
+  const payload = {
+    event: 'ROTAJUSTA_SPLIT_RELEASE',
+    orderId: params.orderId,
+    orderCode: params.orderCode,
+    releasedAt,
+    splits: {
+      valor_loja: Number(params.storePayout.toFixed(2)),
+      valor_entregador: Number(params.courierSplitPayout.toFixed(2)),
+      comissao_plataforma: Number(params.platformCommission.toFixed(2)),
+    },
+    courierPixKey: params.courierPixKey || null,
+    merchantId: params.merchantId || null,
+  };
+
+  try {
+    const { error } = await supabase.functions.invoke('asaas-split-release', {
+      body: payload,
+    });
+    if (!error) {
+      return {
+        dispatched: true,
+        statusLabel: 'Asaas Split disparado via Edge Function',
+        releasedAt,
+      };
+    }
+  } catch {
+    // Edge function opcional ainda não implantada
+  }
+
+  const webhookUrl = (
+    import.meta.env.VITE_ASAAS_SPLIT_WEBHOOK_URL as string | undefined
+  )?.trim();
+  if (webhookUrl && /^https:\/\//i.test(webhookUrl)) {
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 4000);
+      try {
+        const res = await fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          return {
+            dispatched: true,
+            statusLabel: 'Asaas Split enviado ao webhook configurado',
+            releasedAt,
+          };
+        }
+      } finally {
+        window.clearTimeout(timer);
+      }
+    } catch {
+      // Não bloqueia conclusão local se webhook externo estiver offline
+    }
+  }
+
+  return {
+    dispatched: false,
+    statusLabel: 'Split liberado e pronto para liquidação Asaas',
+    releasedAt,
+  };
 }
 
 const DELIVERY_OWNERSHIP_CANDIDATES = [
@@ -885,6 +1003,13 @@ function normalizeOrderFromRows(
     }
   }
 
+  const codeMatch = rawSource.match(/\[CODE:(\d{4})\]/);
+  const finMatch = rawSource.match(
+    /\[FIN:(aguardando_pagamento|retido_em_custodia|liberado_split)\]/i
+  );
+  const splMatch = rawSource.match(/\[SPL:([^|\]]*)\|([^|\]]*)\|([^\]]*)\]/);
+  const asaasMatch = rawSource.match(/\[ASAAS:([^|\]]*)\|([^\]]*)\]/);
+
   const cleanMerchantName =
     rawSource
       .replace(/\s*\[PIX:(?:plataforma|direto)\]/g, '')
@@ -897,6 +1022,10 @@ function normalizeOrderFromRows(
       .replace(/\s*\[EVT:[^\]]*\]/g, '')
       .replace(/\s*\[VORD:[^\]]*\]/g, '')
       .replace(/\s*\[FLT:[^\]]*\]/g, '')
+      .replace(/\s*\[CODE:[^\]]*\]/g, '')
+      .replace(/\s*\[FIN:[^\]]*\]/g, '')
+      .replace(/\s*\[SPL:[^\]]*\]/g, '')
+      .replace(/\s*\[ASAAS:[^\]]*\]/g, '')
       .trim() || 'Lojista Porto Alegre';
 
   const merchantProfile = extractedMerchantId
@@ -915,6 +1044,40 @@ function normalizeOrderFromRows(
       : rawPaymentStatus === 'pago_lojista'
       ? 'pago_lojista'
       : 'pendente_pagamento';
+
+  const extractedConfirmationCode =
+    (row.codigo_confirmacao && /^\d{4}$/.test(row.codigo_confirmacao.trim())
+      ? row.codigo_confirmacao.trim()
+      : undefined) ||
+    codeMatch?.[1] ||
+    undefined;
+
+  const resolvedFinancialStatus = normalizeFinancialCustodyStatus(
+    row.status_financeiro || finMatch?.[1],
+    resolvedPaymentStatus,
+    orderStatus
+  );
+
+  const parsedStorePayout =
+    row.valor_loja !== null && row.valor_loja !== undefined
+      ? Number(row.valor_loja)
+      : splMatch?.[1] !== undefined && splMatch[1] !== ''
+      ? Number(splMatch[1])
+      : extractedStorefrontOrder?.productsSubtotal ?? 0;
+
+  const parsedCourierSplit =
+    row.valor_entregador !== null && row.valor_entregador !== undefined
+      ? Number(row.valor_entregador)
+      : splMatch?.[2] !== undefined && splMatch[2] !== ''
+      ? Number(splMatch[2])
+      : driverPayout;
+
+  const parsedPlatformCommission =
+    row.comissao_plataforma !== null && row.comissao_plataforma !== undefined
+      ? Number(row.comissao_plataforma)
+      : splMatch?.[3] !== undefined && splMatch[3] !== ''
+      ? Number(splMatch[3])
+      : appliedFee;
 
   return {
     id: row.id,
@@ -968,6 +1131,21 @@ function normalizeOrderFromRows(
     status: orderStatus,
     paymentMethod: resolvedPaymentMethod,
     paymentStatus: resolvedPaymentStatus,
+    financialStatus: resolvedFinancialStatus,
+    confirmationCode: extractedConfirmationCode,
+    storePayout: Number.isFinite(parsedStorePayout)
+      ? Number(parsedStorePayout.toFixed(2))
+      : 0,
+    courierSplitPayout: Number.isFinite(parsedCourierSplit)
+      ? Number(parsedCourierSplit.toFixed(2))
+      : driverPayout,
+    platformCommission: Number.isFinite(parsedPlatformCommission)
+      ? Number(parsedPlatformCommission.toFixed(2))
+      : appliedFee,
+    splitReleasedAt: asaasMatch?.[2] || undefined,
+    asaasSplitStatus:
+      row.asaas_split_response ||
+      (asaasMatch?.[1] ? decodeURIComponent(asaasMatch[1]) : undefined),
     assignedCourierId: row.driver_id || undefined,
     assignedCourierName: row.driver_name || undefined,
     assignedCourierAvatarUrl: assignedDriver?.avatarUrl,
@@ -2836,6 +3014,26 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
   if (order.storefrontOrder) {
     sourceTags.push(encodeStorefrontOrderTag(order.storefrontOrder));
   }
+  const confirmationCode =
+    order.confirmationCode && /^\d{4}$/.test(order.confirmationCode)
+      ? order.confirmationCode
+      : generateConfirmationCode4Digits();
+  const initialFinancialStatus: FinancialCustodyStatus =
+    order.financialStatus || 'aguardando_pagamento';
+  const storePayout = Number(
+    (
+      order.storePayout ??
+      order.storefrontOrder?.productsSubtotal ??
+      0
+    ).toFixed(2)
+  );
+  const courierSplitPayout = Number(
+    (order.courierSplitPayout ?? order.basePayout).toFixed(2)
+  );
+  const platformCommission = Number(
+    (order.platformCommission ?? order.standardPlatformFee).toFixed(2)
+  );
+
   if (order.freightDetails?.selectedFleetVehicleId) {
     const fltPayload = encodeURIComponent(
       JSON.stringify({
@@ -2849,6 +3047,12 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
     );
     sourceTags.push(`[FLT:${fltPayload}]`);
   }
+  sourceTags.push(`[CODE:${confirmationCode}]`);
+  sourceTags.push(`[FIN:${initialFinancialStatus}]`);
+  sourceTags.push(
+    `[SPL:${storePayout.toFixed(2)}|${courierSplitPayout.toFixed(2)}|${platformCommission.toFixed(2)}]`
+  );
+
   const sourceChannelWithTags =
     sourceTags.length > 0 ? `${baseName} ${sourceTags.join(' ')}` : baseName;
 
@@ -2902,6 +3106,11 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
       pickup_deadline_at: order.pickupSchedule?.deadlineAt
         ? new Date(order.pickupSchedule.deadlineAt).toISOString()
         : null,
+      codigo_confirmacao: confirmationCode,
+      valor_loja: storePayout,
+      valor_entregador: courierSplitPayout,
+      comissao_plataforma: platformCommission,
+      status_financeiro: initialFinancialStatus,
     };
 
     const firstTry = await supabase
@@ -2917,8 +3126,34 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
         firstTry.error.message.includes('payment_method') ||
         firstTry.error.message.includes('request_direction') ||
         firstTry.error.message.includes('pickup_scheduled_at') ||
-        firstTry.error.message.includes('pickup_deadline_at'))
+        firstTry.error.message.includes('pickup_deadline_at') ||
+        firstTry.error.message.includes('codigo_confirmacao') ||
+        firstTry.error.message.includes('valor_loja') ||
+        firstTry.error.message.includes('valor_entregador') ||
+        firstTry.error.message.includes('comissao_plataforma') ||
+        firstTry.error.message.includes('status_financeiro'))
     ) {
+      const retryWithoutCustodyCols = await supabase
+        .from('deliveries')
+        .insert({
+          ...payloadBase,
+          payment_method: chosenMethod,
+          request_direction:
+            order.flowDirection === 'receber' ? 'receive' : 'send',
+          pickup_scheduled_at: order.pickupSchedule?.readyAt
+            ? new Date(order.pickupSchedule.readyAt).toISOString()
+            : null,
+          pickup_deadline_at: order.pickupSchedule?.deadlineAt
+            ? new Date(order.pickupSchedule.deadlineAt).toISOString()
+            : null,
+        })
+        .select('*')
+        .single();
+
+      if (!retryWithoutCustodyCols.error) {
+        return retryWithoutCustodyCols;
+      }
+
       const fallbackSource =
         chosenMethod === 'pix_plataforma'
           ? `${sourceChannelWithTags} [PIX:plataforma]`
@@ -3002,15 +3237,61 @@ export async function updateDeliveryPaymentStatusInSupabase(
   paymentStatus: PaymentStatus,
   profilesList?: Profile[]
 ): Promise<Order> {
-  const { data: updatedDelivery, error } = await supabase
+  const nextFinStatus: FinancialCustodyStatus =
+    paymentStatus === 'repassado'
+      ? 'liberado_split'
+      : paymentStatus === 'pago_lojista'
+      ? 'retido_em_custodia'
+      : 'aguardando_pagamento';
+
+  const { data: currentRow } = await supabase
     .from('deliveries')
-    .update({ payment_status: paymentStatus })
+    .select('source_channel')
+    .eq('id', orderId)
+    .maybeSingle();
+
+  const rawSource = String(
+    (currentRow as { source_channel?: string | null } | null)?.source_channel ||
+      'Lojista Porto Alegre'
+  );
+  const nextSource = replaceOrAppendSourceTag(
+    rawSource,
+    /\s*\[FIN:[^\]]*\]/g,
+    `[FIN:${nextFinStatus}]`
+  );
+
+  let { data: updatedDelivery, error } = await supabase
+    .from('deliveries')
+    .update({
+      payment_status: paymentStatus,
+      status_financeiro: nextFinStatus,
+      source_channel: nextSource,
+    })
     .eq('id', orderId)
     .select('*')
     .single();
 
-  if (error) {
-    throw new Error(error.message);
+  if (
+    error &&
+    (error.code === 'PGRST204' ||
+      error.code === '42703' ||
+      error.message.includes('status_financeiro'))
+  ) {
+    const retryRes = await supabase
+      .from('deliveries')
+      .update({
+        payment_status: paymentStatus,
+        source_channel: nextSource,
+      })
+      .eq('id', orderId)
+      .select('*')
+      .single();
+    updatedDelivery = retryRes.data;
+    error = retryRes.error;
+  }
+
+  if (error || !updatedDelivery) {
+    throw new Error(error?.message || 'Erro ao atualizar pagamento no Supabase.');
   }
 
   const stopsMap = await fetchStopsForDeliveries([
@@ -3036,7 +3317,32 @@ export async function acceptDeliveryInSupabase(
     propulsion: PropulsionType;
   }
 ): Promise<Order> {
-  const { data: updatedRow, error } = await supabase
+  const { data: currentRow } = await supabase
+    .from('deliveries')
+    .select('source_channel, valor_loja')
+    .eq('id', order.id)
+    .maybeSingle();
+
+  const rawSource = String(
+    (currentRow as { source_channel?: string | null } | null)?.source_channel ||
+      order.merchantName ||
+      'Lojista Porto Alegre'
+  );
+  const storePayout = Number(
+    (
+      (currentRow as { valor_loja?: number | null } | null)?.valor_loja ??
+      order.storePayout ??
+      order.storefrontOrder?.productsSubtotal ??
+      0
+    ).toFixed(2)
+  );
+  const updatedSourceWithSplit = replaceOrAppendSourceTag(
+    rawSource,
+    /\s*\[SPL:[^\]]*\]/g,
+    `[SPL:${storePayout.toFixed(2)}|${settlement.netPayout.toFixed(2)}|${settlement.platformFee.toFixed(2)}]`
+  );
+
+  let { data: updatedRow, error } = await supabase
     .from('deliveries')
     .update({
       status: 'em_rota' as DbDeliveryStatus,
@@ -3044,12 +3350,41 @@ export async function acceptDeliveryInSupabase(
       driver_name: courier.name,
       platform_fee: settlement.platformFee,
       driver_payout: settlement.netPayout,
+      valor_entregador: settlement.netPayout,
+      comissao_plataforma: settlement.platformFee,
+      source_channel: updatedSourceWithSplit,
     })
     .eq('id', order.id)
     .in('status', ['disponivel', 'aguardando'])
     .is('driver_id', null)
     .select('*')
     .single();
+
+  if (
+    error &&
+    (error.code === 'PGRST204' ||
+      error.code === '42703' ||
+      error.message.includes('valor_entregador') ||
+      error.message.includes('comissao_plataforma'))
+  ) {
+    const retryRes = await supabase
+      .from('deliveries')
+      .update({
+        status: 'em_rota' as DbDeliveryStatus,
+        driver_id: courier.id,
+        driver_name: courier.name,
+        platform_fee: settlement.platformFee,
+        driver_payout: settlement.netPayout,
+        source_channel: updatedSourceWithSplit,
+      })
+      .eq('id', order.id)
+      .in('status', ['disponivel', 'aguardando'])
+      .is('driver_id', null)
+      .select('*')
+      .single();
+    updatedRow = retryRes.data;
+    error = retryRes.error;
+  }
 
   if (error) {
     throw new Error(error.message);
@@ -3425,28 +3760,123 @@ export async function confirmDeliveryStopInSupabase(params: {
   };
 }
 
-export async function completeDeliveryInSupabase(
+export async function simulatePixCustodyPaymentInSupabase(
   orderId: string,
-  courier?: Profile,
+  actorRole: UserRole,
   profilesList?: Profile[]
 ): Promise<Order> {
-  const { data: updatedDelivery, error } = await supabase
+  if (actorRole !== 'admin') {
+    throw new Error(
+      'Ação restrita: apenas administradores podem simular o pagamento PIX em custódia.'
+    );
+  }
+
+  const { data: existingRow, error: fetchError } = await supabase
+    .from('deliveries')
+    .select('*')
+    .eq('id', orderId)
+    .single();
+
+  if (fetchError || !existingRow) {
+    throw new Error(fetchError?.message || 'Pedido não encontrado no Supabase.');
+  }
+
+  const currentSource = String(
+    (existingRow as DbDeliveryRow).source_channel || 'Lojista Porto Alegre'
+  );
+  const nextSource = replaceOrAppendSourceTag(
+    currentSource,
+    /\s*\[FIN:[^\]]*\]/g,
+    '[FIN:retido_em_custodia]'
+  );
+
+  let { data: updatedRow, error: updateError } = await supabase
     .from('deliveries')
     .update({
-      status: 'entregue' as DbDeliveryStatus,
-      payment_status: 'repassado' as PaymentStatus,
+      payment_status: 'pago_lojista' as PaymentStatus,
+      status_financeiro: 'retido_em_custodia',
+      source_channel: nextSource,
     })
     .eq('id', orderId)
     .select('*')
     .single();
 
-  if (error) {
-    throw new Error(error.message);
+  if (
+    updateError &&
+    (updateError.code === 'PGRST204' ||
+      updateError.code === '42703' ||
+      updateError.message.includes('status_financeiro'))
+  ) {
+    const retryRes = await supabase
+      .from('deliveries')
+      .update({
+        payment_status: 'pago_lojista' as PaymentStatus,
+        source_channel: nextSource,
+      })
+      .eq('id', orderId)
+      .select('*')
+      .single();
+    updatedRow = retryRes.data;
+    updateError = retryRes.error;
   }
 
-  const stopsMap = await fetchStopsForDeliveries([
-    (updatedDelivery as DbDeliveryRow).id,
-  ]);
+  if (updateError || !updatedRow) {
+    throw new Error(
+      updateError?.message || 'Erro ao colocar pedido em custódia no Supabase.'
+    );
+  }
+
+  const stopsMap = await fetchStopsForDeliveries([(updatedRow as DbDeliveryRow).id]);
+  const profileMap = new Map(
+    (profilesList || []).map((p) => [p.id, p] as const)
+  );
+  return normalizeOrderFromRows(
+    updatedRow as DbDeliveryRow,
+    stopsMap.get((updatedRow as DbDeliveryRow).id) || [],
+    profileMap
+  );
+}
+
+export async function completeDeliveryInSupabase(
+  orderId: string,
+  courier?: Profile,
+  profilesList?: Profile[],
+  confirmationCodeInput?: string
+): Promise<Order> {
+  const { data: existingRow, error: fetchError } = await supabase
+    .from('deliveries')
+    .select('*')
+    .eq('id', orderId)
+    .single();
+
+  if (fetchError || !existingRow) {
+    throw new Error(fetchError?.message || 'Corrida não encontrada no Supabase.');
+  }
+
+  const dbRow = existingRow as DbDeliveryRow;
+  const rawSource = String(dbRow.source_channel || 'Lojista Porto Alegre');
+  const codeTagMatch = rawSource.match(/\[CODE:(\d{4})\]/);
+  const storedCode =
+    (dbRow.codigo_confirmacao && /^\d{4}$/.test(dbRow.codigo_confirmacao.trim())
+      ? dbRow.codigo_confirmacao.trim()
+      : undefined) || codeTagMatch?.[1];
+
+  const cleanInputCode = (confirmationCodeInput || '')
+    .replace(/\D/g, '')
+    .slice(0, 4);
+
+  if (!/^\d{4}$/.test(cleanInputCode)) {
+    throw new Error(
+      'Informe o código de confirmação de 4 dígitos fornecido pelo cliente.'
+    );
+  }
+
+  if (storedCode && cleanInputCode !== storedCode) {
+    throw new Error(
+      'Código de confirmação de 4 dígitos incorreto. Solicite o código ao cliente para liberar o pagamento.'
+    );
+  }
+
   const profileMap = new Map<string, Profile>();
   for (const p of profilesList || []) {
     profileMap.set(p.id, p);
@@ -3454,6 +3884,87 @@ export async function completeDeliveryInSupabase(
   if (courier) {
     profileMap.set(courier.id, courier);
   }
+
+  const currentNormalized = normalizeOrderFromRows(dbRow, [], profileMap);
+  const storePayout = Number((currentNormalized.storePayout ?? 0).toFixed(2));
+  const courierSplitPayout = Number(
+    (
+      currentNormalized.courierSplitPayout ??
+      currentNormalized.netCourierPayout ??
+      currentNormalized.basePayout
+    ).toFixed(2)
+  );
+  const platformCommission = Number(
+    (
+      currentNormalized.platformCommission ??
+      currentNormalized.appliedPlatformFee ??
+      currentNormalized.standardPlatformFee
+    ).toFixed(2)
+  );
+
+  const splitResult = await triggerAsaasSplitPayout({
+    orderId,
+    orderCode: currentNormalized.code,
+    storePayout,
+    courierSplitPayout,
+    platformCommission,
+    courierPixKey:
+      courier?.pixKey || currentNormalized.assignedCourierPixKey || null,
+    merchantId: currentNormalized.merchantId,
+  });
+
+  const sourceWithFin = replaceOrAppendSourceTag(
+    rawSource,
+    /\s*\[FIN:[^\]]*\]/g,
+    '[FIN:liberado_split]'
+  );
+  const finalSource = replaceOrAppendSourceTag(
+    sourceWithFin,
+    /\s*\[ASAAS:[^\]]*\]/g,
+    `[ASAAS:${encodeURIComponent(splitResult.statusLabel)}|${splitResult.releasedAt}]`
+  );
+
+  let { data: updatedDelivery, error } = await supabase
+    .from('deliveries')
+    .update({
+      status: 'entregue' as DbDeliveryStatus,
+      payment_status: 'repassado' as PaymentStatus,
+      status_financeiro: 'liberado_split',
+      asaas_split_response: splitResult.statusLabel,
+      source_channel: finalSource,
+    })
+    .eq('id', orderId)
+    .select('*')
+    .single();
+
+  if (
+    error &&
+    (error.code === 'PGRST204' ||
+      error.code === '42703' ||
+      error.message.includes('status_financeiro') ||
+      error.message.includes('asaas_split_response'))
+  ) {
+    const retryRes = await supabase
+      .from('deliveries')
+      .update({
+        status: 'entregue' as DbDeliveryStatus,
+        payment_status: 'repassado' as PaymentStatus,
+        source_channel: finalSource,
+      })
+      .eq('id', orderId)
+      .select('*')
+      .single();
+    updatedDelivery = retryRes.data;
+    error = retryRes.error;
+  }
+
+  if (error || !updatedDelivery) {
+    throw new Error(error?.message || 'Erro ao finalizar entrega no Supabase.');
+  }
+
+  const stopsMap = await fetchStopsForDeliveries([
+    (updatedDelivery as DbDeliveryRow).id,
+  ]);
   return normalizeOrderFromRows(
     updatedDelivery as DbDeliveryRow,
     stopsMap.get((updatedDelivery as DbDeliveryRow).id) || [],

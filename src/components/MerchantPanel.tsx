@@ -40,9 +40,12 @@ import {
 import {
   calculateUrbanDistanceKm,
   formatFullAddressLine,
+  geocodePortoAlegreWithNominatim,
   parseFullAddressLine,
   StructuredAddressValue,
 } from '../utils/addressLookup';
+import { calculateOsrmDistanceKmWithFallback } from '../utils/osrmRouting';
+import { generateConfirmationCode4Digits } from '../lib/supabaseService';
 import { AddressAutocompleteFields } from './AddressAutocompleteFields';
 import { CourierAvatar, VehiclePlateBadge } from './CourierAvatar';
 import {
@@ -390,6 +393,14 @@ export function MerchantPanel({
   );
   const [submissionAlertError, setSubmissionAlertError] = useState<string>('');
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const distanceRouteReqRef = useRef<number>(0);
+  const osrmAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      osrmAbortRef.current?.abort();
+    };
+  }, []);
 
   const scopedOwnerId = lockedMerchant?.id || activeMerchant?.id || '';
   const scopedOrders = useMemo(() => {
@@ -672,6 +683,7 @@ export function MerchantPanel({
     forceUpdate = false
   ) => {
     if (!hasAddressData(nextPickup) || !hasAddressData(nextDest)) {
+      osrmAbortRef.current?.abort();
       if (!distanceManualOverride) {
         setDistanceInput('');
         setDistanceAutoCalculated(false);
@@ -696,17 +708,72 @@ export function MerchantPanel({
         ? { lat: nextDest.lat, lng: nextDest.lng }
         : resolvePortoAlegreCoordinates(destLine, destNb, 1);
 
-    const km = calculateUrbanDistanceKm(
+    // Estimativa imediata (Haversine * 1.35) enquanto consulta Nominatim + OSRM
+    const immediateKm = calculateUrbanDistanceKm(
       pCoords.lat,
       pCoords.lng,
       dCoords.lat,
       dCoords.lng
     );
-    setDistanceInput(km.toFixed(1));
+    setDistanceInput(immediateKm.toFixed(1));
     setDistanceAutoCalculated(true);
     if (forceUpdate) {
       setDistanceManualOverride(false);
     }
+
+    const reqId = distanceRouteReqRef.current + 1;
+    distanceRouteReqRef.current = reqId;
+    osrmAbortRef.current?.abort();
+    const controller = new AbortController();
+    osrmAbortRef.current = controller;
+
+    void (async () => {
+      try {
+        const [resolvedPickup, resolvedDest] = await Promise.all([
+          nextPickup.lat !== undefined && nextPickup.lng !== undefined
+            ? Promise.resolve({ lat: nextPickup.lat, lng: nextPickup.lng })
+            : geocodePortoAlegreWithNominatim(
+                pickupLine,
+                pickupNb,
+                'Porto Alegre',
+                controller.signal
+              ),
+          nextDest.lat !== undefined && nextDest.lng !== undefined
+            ? Promise.resolve({ lat: nextDest.lat, lng: nextDest.lng })
+            : geocodePortoAlegreWithNominatim(
+                destLine,
+                destNb,
+                'Porto Alegre',
+                controller.signal
+              ),
+        ]);
+
+        if (
+          controller.signal.aborted ||
+          distanceRouteReqRef.current !== reqId
+        ) {
+          return;
+        }
+
+        const route = await calculateOsrmDistanceKmWithFallback(
+          { lat: resolvedPickup.lat, lng: resolvedPickup.lng },
+          { lat: resolvedDest.lat, lng: resolvedDest.lng },
+          controller.signal
+        );
+
+        if (
+          controller.signal.aborted ||
+          distanceRouteReqRef.current !== reqId
+        ) {
+          return;
+        }
+
+        setDistanceInput(route.distanceKm.toFixed(1));
+        setDistanceAutoCalculated(true);
+      } catch {
+        // Fallback local Haversine * 1.35 já aplicado acima
+      }
+    })();
   };
 
   const handlePickupChange = (
@@ -1038,10 +1105,10 @@ export function MerchantPanel({
       const coords =
         destAddr.lat !== undefined && destAddr.lng !== undefined
           ? { lat: destAddr.lat, lng: destAddr.lng }
-          : resolvePortoAlegreCoordinates(
+          : await geocodePortoAlegreWithNominatim(
               singleDestinationFormatted,
               destNeighborhoodValue,
-              1
+              'Porto Alegre'
             );
       const stopId = crypto.randomUUID();
       const phoneNoteChunk = singleRecipientPhone.trim()
@@ -1079,28 +1146,34 @@ export function MerchantPanel({
         return;
       }
 
-      stops = routeStops.map((draft, idx) => {
-        const formatted = formatFullAddressLine(draft.addressData);
-        const nb = draft.addressData.neighborhood.trim() || 'Porto Alegre';
-        const coords =
-          draft.addressData.lat !== undefined &&
-          draft.addressData.lng !== undefined
-            ? { lat: draft.addressData.lat, lng: draft.addressData.lng }
-            : resolvePortoAlegreCoordinates(formatted, nb, idx + 1);
-        const stopId = crypto.randomUUID();
-        return {
-          id: stopId,
-          pickupCode: formatPickupCode(stopId),
-          sequence: idx + 1,
-          address: formatted,
-          neighborhood: nb,
-          expectedRecipient: draft.expectedRecipient.trim() || undefined,
-          recipientNote: draft.recipientNote.trim() || undefined,
-          lat: coords.lat,
-          lng: coords.lng,
-          delivered: false,
-        };
-      });
+      stops = await Promise.all(
+        routeStops.map(async (draft, idx) => {
+          const formatted = formatFullAddressLine(draft.addressData);
+          const nb = draft.addressData.neighborhood.trim() || 'Porto Alegre';
+          const coords =
+            draft.addressData.lat !== undefined &&
+            draft.addressData.lng !== undefined
+              ? { lat: draft.addressData.lat, lng: draft.addressData.lng }
+              : await geocodePortoAlegreWithNominatim(
+                  formatted,
+                  nb,
+                  'Porto Alegre'
+                );
+          const stopId = crypto.randomUUID();
+          return {
+            id: stopId,
+            pickupCode: formatPickupCode(stopId),
+            sequence: idx + 1,
+            address: formatted,
+            neighborhood: nb,
+            expectedRecipient: draft.expectedRecipient.trim() || undefined,
+            recipientNote: draft.recipientNote.trim() || undefined,
+            lat: coords.lat,
+            lng: coords.lng,
+            delivered: false,
+          };
+        })
+      );
 
       const uniqueNeighborhoods = Array.from(
         new Set(stops.map((s) => s.neighborhood))
@@ -1114,10 +1187,10 @@ export function MerchantPanel({
     const pickupCoords =
       pickupAddr.lat !== undefined && pickupAddr.lng !== undefined
         ? { lat: pickupAddr.lat, lng: pickupAddr.lng }
-        : resolvePortoAlegreCoordinates(
+        : await geocodePortoAlegreWithNominatim(
             pickupAddressFormatted,
             pickupNeighborhoodValue,
-            0
+            'Porto Alegre'
           );
 
     const newOrderId = crypto.randomUUID();
@@ -1176,6 +1249,11 @@ export function MerchantPanel({
       status: 'Aguardando',
       paymentMethod,
       paymentStatus: 'pendente_pagamento',
+      financialStatus: 'aguardando_pagamento',
+      confirmationCode: generateConfirmationCode4Digits(),
+      storePayout: 0,
+      courierSplitPayout: pricing.basePayout,
+      platformCommission: pricing.standardPlatformFee,
       createdAt: new Date().toISOString(),
     };
 
@@ -1557,6 +1635,14 @@ export function MerchantPanel({
               <p className="text-emerald-900">
                 A entrega foi gravada no Supabase e já está disponível no mural dos entregadores online.
               </p>
+              {lastCreatedOrder.confirmationCode && (
+                <p className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-900">
+                  <span>Código de Confirmação do Cliente (Split):</span>
+                  <strong className="font-mono font-black tracking-widest text-zinc-950">
+                    {lastCreatedOrder.confirmationCode}
+                  </strong>
+                </p>
+              )}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1603,7 +1689,7 @@ export function MerchantPanel({
                 Nova Solicitação em Porto Alegre
               </h2>
               <p className="text-xs text-zinc-500">
-                Cálculo de rota e frete funciona como simulação/estimativa operacional local (sem API de mapa paga).
+                Geocodificação via OpenStreetMap (Nominatim) e rota viária via OSRM com fallback automático.
               </p>
             </div>
 

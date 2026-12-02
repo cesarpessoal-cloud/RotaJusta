@@ -22,6 +22,7 @@ import {
   createDeliveryInSupabase,
   fetchOnlineCourierCountsByVehicleInSupabase,
   fetchPublicMerchantStorefrontInSupabase,
+  generateConfirmationCode4Digits,
   PublicStorefrontData,
   updateDeliveryPaymentStatusInSupabase,
 } from '../lib/supabaseService';
@@ -35,8 +36,10 @@ import {
 import {
   calculateUrbanDistanceKm,
   formatFullAddressLine,
+  geocodePortoAlegreWithNominatim,
   StructuredAddressValue,
 } from '../utils/addressLookup';
+import { calculateOsrmDistanceKmWithFallback } from '../utils/osrmRouting';
 import { formatPickupCode } from '../utils/pickupCode';
 import {
   calculatePricing,
@@ -134,6 +137,7 @@ export function PublicStorefrontPage({
   const [deliveryArrangement, setDeliveryArrangement] = useState<
     'imediata' | 'agendada_loja'
   >('imediata');
+  const [osrmDistanceKm, setOsrmDistanceKm] = useState<number | null>(null);
 
   const refreshOnlineAvailability = useCallback(async () => {
     if (!isSupabaseConfigured) {
@@ -358,8 +362,55 @@ export function PublicStorefrontPage({
     destAddr.street.trim() || destAddr.neighborhood.trim()
   );
 
+  useEffect(() => {
+    if (!hasDestinationFilled) {
+      setOsrmDistanceKm(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    const destLine = formatFullAddressLine(destAddr);
+    const destNb = destAddr.neighborhood.trim() || 'Centro Histórico';
+
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const destCoords =
+            destAddr.lat !== undefined && destAddr.lng !== undefined
+              ? { lat: destAddr.lat, lng: destAddr.lng }
+              : await geocodePortoAlegreWithNominatim(
+                  destLine,
+                  destNb,
+                  'Porto Alegre',
+                  controller.signal
+                );
+          if (controller.signal.aborted) return;
+
+          const route = await calculateOsrmDistanceKmWithFallback(
+            { lat: pickupLocation.lat, lng: pickupLocation.lng },
+            { lat: destCoords.lat, lng: destCoords.lng },
+            controller.signal
+          );
+          if (!controller.signal.aborted) {
+            setOsrmDistanceKm(route.distanceKm);
+          }
+        } catch {
+          if (!controller.signal.aborted) {
+            setOsrmDistanceKm(null);
+          }
+        }
+      })();
+    }, 350);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [hasDestinationFilled, destAddr, pickupLocation]);
+
   const calculatedDistanceKm = useMemo(() => {
     if (!hasDestinationFilled) return 3.0;
+    if (osrmDistanceKm !== null) return osrmDistanceKm;
     const destLine = formatFullAddressLine(destAddr);
     const destNb = destAddr.neighborhood.trim() || 'Centro Histórico';
     const destCoords =
@@ -373,7 +424,7 @@ export function PublicStorefrontPage({
       destCoords.lat,
       destCoords.lng
     );
-  }, [hasDestinationFilled, destAddr, pickupLocation]);
+  }, [hasDestinationFilled, osrmDistanceKm, destAddr, pickupLocation]);
 
   const freightPricing = useMemo(
     () =>
@@ -457,7 +508,27 @@ export function PublicStorefrontPage({
     const destCoords =
       destAddr.lat !== undefined && destAddr.lng !== undefined
         ? { lat: destAddr.lat, lng: destAddr.lng }
-        : resolvePortoAlegreCoordinates(formattedDestAddress, destNb, 1);
+        : await geocodePortoAlegreWithNominatim(
+            formattedDestAddress,
+            destNb,
+            'Porto Alegre'
+          );
+
+    const routeCheck = await calculateOsrmDistanceKmWithFallback(
+      { lat: pickupLocation.lat, lng: pickupLocation.lng },
+      { lat: destCoords.lat, lng: destCoords.lng }
+    );
+    const finalDistanceKm = routeCheck.distanceKm || calculatedDistanceKm;
+    const finalFreightPricing = calculatePricing(
+      'rapida',
+      finalDistanceKm,
+      1,
+      undefined,
+      effectiveVehicle
+    );
+    const finalGrandTotal = Number(
+      (productsSubtotal + finalFreightPricing.grossTotal).toFixed(2)
+    );
 
     const storefrontOrder: StorefrontOrderSummary = {
       items: cartItems.map((entry) => ({
@@ -468,8 +539,8 @@ export function PublicStorefrontPage({
         lineTotal: Number((entry.product.price * entry.quantity).toFixed(2)),
       })),
       productsSubtotal,
-      freightTotal: freightPricing.grossTotal,
-      grandTotal,
+      freightTotal: finalFreightPricing.grossTotal,
+      grandTotal: finalGrandTotal,
       customerName: customerName.trim(),
       customerPhone: customerPhone.trim() || undefined,
     };
@@ -515,7 +586,7 @@ export function PublicStorefrontPage({
       pickupLat: pickupLocation.lat,
       pickupLng: pickupLocation.lng,
       destinationNeighborhood: destNb,
-      distanceKm: calculatedDistanceKm,
+      distanceKm: finalDistanceKm,
       packageCount: 1,
       storefrontOrder,
       stops: [
@@ -532,12 +603,17 @@ export function PublicStorefrontPage({
           delivered: false,
         },
       ],
-      grossTotal: freightPricing.grossTotal,
-      standardPlatformFee: freightPricing.standardPlatformFee,
-      basePayout: freightPricing.basePayout,
+      grossTotal: finalFreightPricing.grossTotal,
+      standardPlatformFee: finalFreightPricing.standardPlatformFee,
+      basePayout: finalFreightPricing.basePayout,
       status: 'Aguardando',
       paymentMethod,
       paymentStatus: 'pendente_pagamento',
+      financialStatus: 'aguardando_pagamento',
+      confirmationCode: generateConfirmationCode4Digits(),
+      storePayout: storefrontOrder.productsSubtotal,
+      courierSplitPayout: finalFreightPricing.basePayout,
+      platformCommission: finalFreightPricing.standardPlatformFee,
       createdAt: new Date().toISOString(),
     };
 
@@ -795,6 +871,22 @@ export function PublicStorefrontPage({
                     onConfirmAction={handleConfirmPixSent}
                     confirmButtonLabel="Confirmar Pagamento Pix Enviado"
                   />
+
+                  {createdOrder.confirmationCode && (
+                    <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="space-y-1">
+                        <p className="text-xs font-bold text-emerald-950">
+                          Código de Confirmação de Entrega (4 dígitos)
+                        </p>
+                        <p className="text-xs text-emerald-900">
+                          Informe este código ao entregador apenas ao receber seu pedido para liberar o pagamento.
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded-xl border-2 border-emerald-600 bg-white px-4 py-2 font-mono text-2xl font-black tracking-[0.28em] text-emerald-800 tabular-nums">
+                        {createdOrder.confirmationCode}
+                      </span>
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center gap-3 pt-2">
                     <button

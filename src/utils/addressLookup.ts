@@ -1,3 +1,5 @@
+import { POA_CENTER, resolvePortoAlegreCoordinates } from '../constants/portoAlegre';
+
 export interface CepLookupResult {
   ok: boolean;
   cep: string;
@@ -76,6 +78,9 @@ const BRAZIL_STATE_TO_UF: Record<string, string> = {
   'tocantins': 'TO',
 };
 
+const nominatimSearchCache = new Map<string, PhotonSuggestion[]>();
+const nominatimGeocodeCache = new Map<string, { lat: number; lng: number }>();
+
 export function onlyCepDigits(value: string): string {
   return value.replace(/\D/g, '').slice(0, 8);
 }
@@ -130,7 +135,6 @@ export function parseFullAddressLine(
     };
   }
 
-  // Split street and number on last comma if right side looks like a number + optional complement
   const commaIdx = raw.indexOf(',');
   if (commaIdx === -1) {
     return {
@@ -156,6 +160,87 @@ export function parseFullAddressLine(
     complement: complementPart,
     neighborhood: defaultNeighborhood,
     cityUf: 'Porto Alegre / RS',
+  };
+}
+
+interface NominatimAddressObj {
+  road?: string;
+  pedestrian?: string;
+  footway?: string;
+  cycleway?: string;
+  street?: string;
+  house_number?: string;
+  suburb?: string;
+  neighbourhood?: string;
+  quarter?: string;
+  city_district?: string;
+  city?: string;
+  town?: string;
+  municipality?: string;
+  state?: string;
+  postcode?: string;
+}
+
+interface NominatimItem {
+  place_id?: number | string;
+  osm_id?: number | string;
+  lat?: string;
+  lon?: string;
+  display_name?: string;
+  address?: NominatimAddressObj;
+}
+
+function parseNominatimItem(item: NominatimItem): PhotonSuggestion | null {
+  const lat = Number(item.lat);
+  const lng = Number(item.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+  const addr = item.address || {};
+  const fallbackFirstPart = (item.display_name || '').split(',')[0]?.trim() || '';
+  const street = (
+    addr.road ||
+    addr.pedestrian ||
+    addr.street ||
+    addr.footway ||
+    addr.cycleway ||
+    fallbackFirstPart
+  ).trim();
+  if (!street) return null;
+
+  const housenumber = (addr.house_number || '').trim();
+  const neighborhood = (
+    addr.suburb ||
+    addr.neighbourhood ||
+    addr.quarter ||
+    addr.city_district ||
+    ''
+  ).trim();
+  const city = (
+    addr.city ||
+    addr.town ||
+    addr.municipality ||
+    'Porto Alegre'
+  ).trim();
+  const uf = mapStateNameToUf(addr.state);
+  const cep = addr.postcode ? formatCepMask(addr.postcode) : '';
+
+  const labelParts = [
+    housenumber ? `${street}, ${housenumber}` : street,
+    neighborhood || undefined,
+    `${city}/${uf}`,
+  ].filter(Boolean);
+
+  return {
+    id: `nom-${String(item.place_id ?? item.osm_id ?? '')}-${lat.toFixed(5)}-${lng.toFixed(5)}`,
+    label: labelParts.join(' · '),
+    street,
+    housenumber,
+    neighborhood,
+    city,
+    uf,
+    cep,
+    lat,
+    lng,
   };
 }
 
@@ -266,42 +351,153 @@ export async function searchPhotonAddresses(
   return results;
 }
 
-async function silentGeocodeWithPhoton(
-  street: string,
-  neighborhood: string,
-  city: string
-): Promise<{ lat: number; lng: number } | null> {
-  const parts = [street, neighborhood, city, 'RS'].filter(Boolean).join(' ');
-  if (parts.trim().length < 3) return null;
+/**
+ * Busca endereços de Porto Alegre/RS via Nominatim (OpenStreetMap),
+ * com cache em memória e fallback silencioso para Photon caso necessário.
+ */
+export async function searchNominatimAddresses(
+  query: string,
+  signal?: AbortSignal
+): Promise<PhotonSuggestion[]> {
+  const cleaned = query.trim();
+  if (cleaned.length < 3) return [];
 
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 3500);
+  const cacheKey = cleaned.toLowerCase();
+  const cached = nominatimSearchCache.get(cacheKey);
+  if (cached) return cached;
+
+  const searchQuery = cleaned.toLowerCase().includes('porto alegre')
+    ? cleaned
+    : `${cleaned}, Porto Alegre, RS, Brasil`;
+
+  const url =
+    `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=br&limit=5` +
+    `&viewbox=-51.31,-29.93,-51.01,-30.27&q=${encodeURIComponent(searchQuery)}`;
+
   try {
-    const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(
-      parts
-    )}&lat=-30.0346&lon=-51.2177&limit=1`;
-    const res = await fetch(url, {
+    const response = await fetch(url, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'Accept-Language': 'pt-BR,pt;q=0.9',
+      },
+      signal,
     });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      features?: Array<{
-        geometry?: { coordinates?: [number, number] };
-      }>;
-    };
-    const coords = data.features?.[0]?.geometry?.coordinates;
-    if (!coords || coords.length < 2) return null;
-    const lng = Number(coords[0]);
-    const lat = Number(coords[1]);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-    return { lat, lng };
-  } catch {
-    return null;
-  } finally {
-    window.clearTimeout(timeout);
+
+    if (response.ok) {
+      const data = (await response.json()) as NominatimItem[];
+      if (Array.isArray(data) && data.length > 0) {
+        const seen = new Set<string>();
+        const results: PhotonSuggestion[] = [];
+        for (const item of data) {
+          const parsed = parseNominatimItem(item);
+          if (!parsed) continue;
+          const dedupeKey = `${parsed.street.toLowerCase()}|${parsed.neighborhood.toLowerCase()}|${parsed.city.toLowerCase()}`;
+          if (seen.has(dedupeKey)) continue;
+          seen.add(dedupeKey);
+          results.push(parsed);
+        }
+        if (results.length > 0) {
+          nominatimSearchCache.set(cacheKey, results);
+          return results;
+        }
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted) throw err;
   }
+
+  // Fallback secundário para autocomplete se Nominatim estiver indisponível ou vazio
+  try {
+    const fallbackResults = await searchPhotonAddresses(cleaned, signal);
+    if (fallbackResults.length > 0) {
+      nominatimSearchCache.set(cacheKey, fallbackResults);
+    }
+    return fallbackResults;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return [];
+  }
+}
+
+/**
+ * Converte endereço de Porto Alegre/RS em coordenadas (lat, lng) via Nominatim/OpenStreetMap,
+ * com fallback seguro para bairro conhecido ou centro de Porto Alegre (-30.0346, -51.2177).
+ */
+export async function geocodePortoAlegreWithNominatim(
+  street: string,
+  neighborhood = '',
+  city = 'Porto Alegre',
+  signal?: AbortSignal
+): Promise<{ lat: number; lng: number; fromFallback: boolean }> {
+  const cleanStreet = street.trim();
+  const cleanNeighborhood = neighborhood.trim();
+  const cleanCity = city.trim() || 'Porto Alegre';
+  const cacheKey = `${cleanStreet.toLowerCase()}|${cleanNeighborhood.toLowerCase()}|${cleanCity.toLowerCase()}`;
+
+  const cached = nominatimGeocodeCache.get(cacheKey);
+  if (cached) {
+    return { ...cached, fromFallback: false };
+  }
+
+  const queryParts = [cleanStreet, cleanNeighborhood, cleanCity, 'RS', 'Brasil']
+    .filter(Boolean)
+    .join(', ');
+
+  if (queryParts.length >= 4) {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 4500);
+    const forwardAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', forwardAbort, { once: true });
+    }
+
+    try {
+      const url =
+        `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=br&limit=1` +
+        `&viewbox=-51.31,-29.93,-51.01,-30.27&q=${encodeURIComponent(queryParts)}`;
+
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'Accept-Language': 'pt-BR,pt;q=0.9',
+        },
+        signal: controller.signal,
+      });
+
+      if (res.ok) {
+        const items = (await res.json()) as NominatimItem[];
+        const first = items?.[0];
+        const lat = Number(first?.lat);
+        const lng = Number(first?.lon);
+        if (Number.isFinite(lat) && Number.isFinite(lng)) {
+          const coords = { lat, lng };
+          nominatimGeocodeCache.set(cacheKey, coords);
+          return { ...coords, fromFallback: false };
+        }
+      }
+    } catch {
+      // Segue para fallback seguro de Porto Alegre
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (signal) {
+        signal.removeEventListener('abort', forwardAbort);
+      }
+    }
+  }
+
+  if (cleanNeighborhood) {
+    const resolved = resolvePortoAlegreCoordinates(
+      cleanStreet,
+      cleanNeighborhood,
+      0
+    );
+    return { lat: resolved.lat, lng: resolved.lng, fromFallback: true };
+  }
+
+  return { lat: POA_CENTER.lat, lng: POA_CENTER.lng, fromFallback: true };
 }
 
 export async function lookupCep(rawCep: string): Promise<CepLookupResult> {
@@ -345,7 +541,11 @@ export async function lookupCep(rawCep: string): Promise<CepLookupResult> {
           const city = (data.localidade || '').trim();
           const uf = (data.uf || '').trim().toUpperCase();
 
-          const geo = await silentGeocodeWithPhoton(street, neighborhood, city);
+          const geo = await geocodePortoAlegreWithNominatim(
+            street,
+            neighborhood,
+            city
+          );
 
           return {
             ok: true,
@@ -354,8 +554,8 @@ export async function lookupCep(rawCep: string): Promise<CepLookupResult> {
             neighborhood,
             city,
             uf,
-            lat: geo?.lat,
-            lng: geo?.lng,
+            lat: geo.lat,
+            lng: geo.lng,
             source: 'viacep',
           };
         }
@@ -408,7 +608,7 @@ export async function lookupCep(rawCep: string): Promise<CepLookupResult> {
 
         const geo = hasValidCoords
           ? { lat: rawLat, lng: rawLng }
-          : await silentGeocodeWithPhoton(street, neighborhood, city);
+          : await geocodePortoAlegreWithNominatim(street, neighborhood, city);
 
         return {
           ok: true,
@@ -417,8 +617,8 @@ export async function lookupCep(rawCep: string): Promise<CepLookupResult> {
           neighborhood,
           city,
           uf,
-          lat: geo?.lat,
-          lng: geo?.lng,
+          lat: geo.lat,
+          lng: geo.lng,
           source: 'brasilapi',
         };
       }
@@ -454,7 +654,7 @@ export async function lookupCep(rawCep: string): Promise<CepLookupResult> {
 }
 
 /**
- * Calcula distância urbana aproximada em km entre duas coordenadas (Haversine * 1.25).
+ * Calcula distância urbana aproximada em km entre duas coordenadas (Haversine * 1.35).
  */
 export function calculateUrbanDistanceKm(
   lat1: number,
@@ -474,7 +674,7 @@ export function calculateUrbanDistanceKm(
       Math.sin(dLng / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   const straightKm = R * c;
-  // Fator de tortuosidade urbana (ruas/avenidas) + arredondamento de 0.5km/0.1km
-  const urbanKm = straightKm * 1.25;
+  // Fator de tortuosidade urbana (Haversine * 1.35)
+  const urbanKm = straightKm * 1.35;
   return Math.max(1, Number(urbanKm.toFixed(1)));
 }

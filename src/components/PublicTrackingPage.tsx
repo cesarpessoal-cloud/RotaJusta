@@ -9,6 +9,7 @@ import {
   Copy,
   ExternalLink,
   Hash,
+  KeyRound,
   Loader2,
   MapPin,
   MessageCircle,
@@ -43,7 +44,7 @@ import {
   unlockAudioEngine,
 } from '../utils/soundAlert';
 import { CourierAvatar, VehiclePlateBadge } from './CourierAvatar';
-import { FreightBadge, OrderStatusBadge } from './EvBadge';
+import { FinancialCustodyBadge, FreightBadge, OrderStatusBadge } from './EvBadge';
 import { PortoAlegreMap } from './PortoAlegreMap';
 import { RatingBadge } from './RatingWidgets';
 import { RotaJustaLogo } from './RotaJustaLogo';
@@ -540,6 +541,7 @@ export function PublicTrackingPage({
                           : undefined
                       }
                     />
+                    <FinancialCustodyBadge status={order.financialStatus} compact />
                     {order.type === 'frete' && <FreightBadge compact />}
                   </div>
 
@@ -668,6 +670,33 @@ export function PublicTrackingPage({
                   );
                 })()}
               </div>
+
+              {/* 4-Digit Delivery Confirmation Code for Split Release */}
+              {order.confirmationCode && order.status !== 'Cancelado' && (
+                <div className="rounded-xl border-2 border-emerald-200 bg-emerald-50/70 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-900">
+                        <KeyRound className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                        <span>Código de Confirmação de Entrega</span>
+                      </span>
+                      <FinancialCustodyBadge status={order.financialStatus} compact />
+                    </div>
+                    <p className="text-xs text-emerald-950 font-medium leading-relaxed">
+                      Informe este código ao entregador apenas ao receber seu pedido para liberar o pagamento.
+                    </p>
+                  </div>
+
+                  <div className="shrink-0 rounded-xl border-2 border-emerald-600 bg-white px-5 py-2.5 text-center shadow-2xs">
+                    <span className="block text-[10px] font-bold uppercase tracking-widest text-emerald-700">
+                      Código (4 dígitos)
+                    </span>
+                    <strong className="font-mono text-2xl sm:text-3xl font-black tracking-[0.25em] text-zinc-950 tabular-nums">
+                      {order.confirmationCode}
+                    </strong>
+                  </div>
+                </div>
+              )}
 
               {/* Active Real-Time Status Notice */}
               {isOrderAssignedActive(order.status) &&

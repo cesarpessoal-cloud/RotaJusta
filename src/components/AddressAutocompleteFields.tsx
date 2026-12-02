@@ -4,10 +4,11 @@ import { POA_NEIGHBORHOODS } from '../constants/portoAlegre';
 import {
   formatCepMask,
   formatCityUf,
+  geocodePortoAlegreWithNominatim,
   lookupCep,
   onlyCepDigits,
   PhotonSuggestion,
-  searchPhotonAddresses,
+  searchNominatimAddresses,
   StructuredAddressValue,
 } from '../utils/addressLookup';
 
@@ -40,8 +41,8 @@ export function AddressAutocompleteFields({
   latestValueRef.current = value;
 
   const lastLookedUpCepRef = useRef<string>('');
-  const skipNextPhotonForStreetRef = useRef<string>('');
-  const photonAbortRef = useRef<AbortController | null>(null);
+  const skipNextSearchForStreetRef = useRef<string>('');
+  const searchAbortRef = useRef<AbortController | null>(null);
 
   const [isLookingUpCep, setIsLookingUpCep] = useState(false);
   const [cepStatus, setCepStatus] = useState<{
@@ -74,18 +75,18 @@ export function AddressAutocompleteFields({
   // Limpa abort controller no unmount
   useEffect(() => {
     return () => {
-      photonAbortRef.current?.abort();
+      searchAbortRef.current?.abort();
     };
   }, []);
 
-  // Busca inteligente Photon com debounce de 400ms a partir de 3 letras
+  // Busca inteligente Nominatim (OpenStreetMap) com debounce de 500ms a partir de 3 letras
   useEffect(() => {
     const query = value.street.trim();
 
     if (
       !streetFocused ||
       query.length < 3 ||
-      query === skipNextPhotonForStreetRef.current
+      query === skipNextSearchForStreetRef.current
     ) {
       if (query.length < 3) {
         setSuggestions([]);
@@ -95,13 +96,13 @@ export function AddressAutocompleteFields({
     }
 
     const timer = window.setTimeout(async () => {
-      photonAbortRef.current?.abort();
+      searchAbortRef.current?.abort();
       const controller = new AbortController();
-      photonAbortRef.current = controller;
+      searchAbortRef.current = controller;
 
       setIsSearchingStreet(true);
       try {
-        const results = await searchPhotonAddresses(query, controller.signal);
+        const results = await searchNominatimAddresses(query, controller.signal);
         if (controller.signal.aborted) return;
         setSuggestions(results);
         setIsDropdownOpen(results.length > 0);
@@ -115,7 +116,7 @@ export function AddressAutocompleteFields({
           setIsSearchingStreet(false);
         }
       }
-    }, 400);
+    }, 500);
 
     return () => {
       window.clearTimeout(timer);
@@ -136,7 +137,7 @@ export function AddressAutocompleteFields({
 
       if (result.ok) {
         const nextStreet = result.street || latestValueRef.current.street;
-        skipNextPhotonForStreetRef.current = nextStreet.trim();
+        skipNextSearchForStreetRef.current = nextStreet.trim();
         setSuggestions([]);
         setIsDropdownOpen(false);
 
@@ -195,8 +196,8 @@ export function AddressAutocompleteFields({
 
   const handleStreetChange = (rawStreet: string) => {
     setStreetFocused(true);
-    if (rawStreet.trim() !== skipNextPhotonForStreetRef.current) {
-      skipNextPhotonForStreetRef.current = '';
+    if (rawStreet.trim() !== skipNextSearchForStreetRef.current) {
+      skipNextSearchForStreetRef.current = '';
     }
     onChange({
       ...value,
@@ -208,7 +209,7 @@ export function AddressAutocompleteFields({
   };
 
   const handleSelectSuggestion = (item: PhotonSuggestion) => {
-    skipNextPhotonForStreetRef.current = item.street.trim();
+    skipNextSearchForStreetRef.current = item.street.trim();
     const nextCep = item.cep || value.cep;
     if (onlyCepDigits(nextCep).length === 8) {
       lastLookedUpCepRef.current = onlyCepDigits(nextCep);
@@ -241,6 +242,31 @@ export function AddressAutocompleteFields({
         numberInputRef.current?.focus();
       });
     }
+  };
+
+  const handleGeocodeOnBlur = async () => {
+    const current = latestValueRef.current;
+    const cleanStreet = current.street.trim();
+    if (cleanStreet.length < 3) return;
+    if (current.lat !== undefined && current.lng !== undefined) return;
+    const streetWithNumber = current.number.trim()
+      ? `${cleanStreet}, ${current.number.trim()}`
+      : cleanStreet;
+    const cityOnly = (current.cityUf || 'Porto Alegre / RS').split('/')[0].trim();
+    const geo = await geocodePortoAlegreWithNominatim(
+      streetWithNumber,
+      current.neighborhood,
+      cityOnly || 'Porto Alegre'
+    );
+    if (latestValueRef.current.street.trim() !== cleanStreet) return;
+    onChange(
+      {
+        ...latestValueRef.current,
+        lat: geo.lat,
+        lng: geo.lng,
+      },
+      { fromLookup: true }
+    );
   };
 
   const labelClass = compact
@@ -321,6 +347,11 @@ export function AddressAutocompleteFields({
                   setIsDropdownOpen(true);
                 }
               }}
+              onBlur={() => {
+                window.setTimeout(() => {
+                  void handleGeocodeOnBlur();
+                }, 200);
+              }}
               onChange={(e) => handleStreetChange(e.target.value)}
               placeholder={streetPlaceholder}
               className={`${inputClass} pr-8`}
@@ -397,8 +428,13 @@ export function AddressAutocompleteFields({
               onChange({
                 ...value,
                 number: e.target.value,
+                lat: undefined,
+                lng: undefined,
               })
             }
+            onBlur={() => {
+              void handleGeocodeOnBlur();
+            }}
             placeholder="Ex: 1234"
             className={inputClass}
           />

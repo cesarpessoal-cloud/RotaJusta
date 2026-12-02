@@ -13,6 +13,8 @@ import {
   ExternalLink,
   Flag,
   Hash,
+  KeyRound,
+  Lock,
   Map as MapIcon,
   MapPin,
   MessageCircle,
@@ -94,6 +96,7 @@ import { FipeVehicleFields } from './FipeVehicleFields';
 import {
   ApprovalStatusBadge,
   EvBadge,
+  FinancialCustodyBadge,
   FreightBadge,
   OrderStatusBadge,
   PaymentStatusBadge,
@@ -129,7 +132,7 @@ interface CourierBoardProps {
     receiverName: string,
     proofPhotoDataUrl?: string
   ) => Promise<void>;
-  onCompleteOrder: (orderId: string) => Promise<void>;
+  onCompleteOrder: (orderId: string, confirmationCode: string) => Promise<void>;
   onUpdateBikeRadius: (courierId: string, radiusKm: number | null) => Promise<void>;
   onToggleOnlineStatus: (courierId: string, isOnline: boolean) => Promise<void>;
   onTestSoundAlert: () => Promise<void>;
@@ -224,6 +227,10 @@ export function CourierBoard({
     string | null
   >(null);
   const [isCompletingSettlement, setIsCompletingSettlement] = useState(false);
+  const [confirmationCodeInput, setConfirmationCodeInput] = useState('');
+  const [confirmationCodeError, setConfirmationCodeError] = useState<string | null>(
+    null
+  );
   const [modalPixTypeDraft, setModalPixTypeDraft] = useState<PixKeyType>(() =>
     inferPixKeyType(activeCourier?.pixKey)
   );
@@ -255,6 +262,11 @@ export function CourierBoard({
   const [isSavingIdentity, setIsSavingIdentity] = useState(false);
   const [identityFeedback, setIdentityFeedback] = useState<string | null>(null);
   const [identityError, setIdentityError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setConfirmationCodeInput('');
+    setConfirmationCodeError(null);
+  }, [settlementModalOrderId]);
 
   useEffect(() => {
     setPixTypeDraft(inferPixKeyType(activeCourier?.pixKey));
@@ -567,10 +579,25 @@ export function CourierBoard({
   };
 
   const handleConfirmSettlementAndComplete = async (orderId: string) => {
+    const digits = confirmationCodeInput.replace(/\D/g, '').slice(0, 4);
+    if (!/^\d{4}$/.test(digits)) {
+      setConfirmationCodeError(
+        'Digite o código de 4 dígitos informado pelo cliente no recebimento.'
+      );
+      return;
+    }
+
+    setConfirmationCodeError(null);
     setIsCompletingSettlement(true);
     try {
-      await onCompleteOrder(orderId);
+      await onCompleteOrder(orderId, digits);
       setSettlementModalOrderId(null);
+    } catch (err) {
+      setConfirmationCodeError(
+        err instanceof Error
+          ? err.message
+          : 'Código de confirmação incorreto. Confira com o cliente e tente novamente.'
+      );
     } finally {
       setIsCompletingSettlement(false);
     }
@@ -1389,7 +1416,7 @@ export function CourierBoard({
                           ) : (
                             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl border border-emerald-300 bg-emerald-50 p-3.5">
                               <p className="text-xs font-semibold text-emerald-900">
-                                Todas as {order.stops.length} paradas concluídas! Conclua a corrida para abrir o acerto via Pix.
+                                Todas as {order.stops.length} paradas concluídas! Solicite o código de 4 dígitos ao cliente e clique em Finalizar Entrega para liberar o pagamento.
                               </p>
                               <button
                                 type="button"
@@ -1397,7 +1424,7 @@ export function CourierBoard({
                                 className="min-h-[48px] w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white hover:bg-emerald-700 whitespace-nowrap shrink-0"
                               >
                                 <Flag className="h-4 w-4" aria-hidden="true" />
-                                <span>Concluir Entrega</span>
+                                <span>Finalizar Entrega</span>
                               </button>
                             </div>
                           )}
@@ -2891,6 +2918,10 @@ export function CourierBoard({
                     <span className="rounded-md bg-emerald-700 px-2 py-0.5 font-mono text-[11px] font-bold text-white">
                       {settlementModalOrder.code}
                     </span>
+                    <FinancialCustodyBadge
+                      status={settlementModalOrder.financialStatus}
+                      compact
+                    />
                     <PaymentStatusBadge
                       status={settlementModalOrder.paymentStatus}
                       compact
@@ -2900,7 +2931,7 @@ export function CourierBoard({
                     id="pix-settlement-modal-title"
                     className="font-display text-lg font-bold text-zinc-900"
                   >
-                    Acerto via QR Code Pix · {settlementModalOrder.code}
+                    Finalizar Entrega &amp; Liberar Pagamento · {settlementModalOrder.code}
                   </h2>
                   <p className="text-xs text-zinc-600">
                     {settlementModalOrder.merchantName} ·{' '}
@@ -3017,15 +3048,62 @@ export function CourierBoard({
                     </div>
                   </form>
                 )}
+                {/* Validação obrigatória do código de 4 dígitos fornecido pelo cliente */}
+                <div className="rounded-xl border-2 border-emerald-200 bg-emerald-50/60 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="courier-confirmation-code-input"
+                      className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-950"
+                    >
+                      <KeyRound className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                      <span>Código de Confirmação do Cliente (4 dígitos) *</span>
+                    </label>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-800">
+                      <Lock className="h-3 w-3" aria-hidden="true" />
+                      <span>Libera o split no recebimento</span>
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-700">
+                    Peça ao cliente o código de 4 dígitos exibido no rastreamento do pedido para confirmar a entrega e liberar o pagamento em custódia.
+                  </p>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                    <input
+                      id="courier-confirmation-code-input"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={4}
+                      value={confirmationCodeInput}
+                      onChange={(e) => {
+                        const clean = e.target.value.replace(/\D/g, '').slice(0, 4);
+                        setConfirmationCodeInput(clean);
+                        if (confirmationCodeError) setConfirmationCodeError(null);
+                      }}
+                      placeholder="0000"
+                      className="w-full sm:w-44 rounded-xl border-2 border-emerald-400 bg-white px-4 py-2.5 text-center font-mono text-2xl font-black tracking-[0.35em] text-zinc-950 placeholder:text-zinc-300 focus:border-emerald-600 focus:outline-none tabular-nums"
+                    />
+                    <span className="text-xs text-zinc-500">
+                      Somente números (ex.: 4829)
+                    </span>
+                  </div>
+                  {confirmationCodeError && (
+                    <p
+                      role="alert"
+                      className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700"
+                    >
+                      {confirmationCodeError}
+                    </p>
+                  )}
+                </div>
               </div>
 
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-t border-zinc-200 bg-zinc-50 px-5 py-4">
                 <p className="text-xs text-zinc-600">
-                  Somente após confirmar o recebimento do pagamento a corrida{' '}
+                  Somente após validar o código de 4 dígitos do cliente a corrida{' '}
                   <strong className="font-mono text-zinc-900">
                     {settlementModalOrder.code}
                   </strong>{' '}
-                  será concluída e liberada do painel ativo.
+                  será finalizada e o split será liberado.
                 </p>
 
                 <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
@@ -3050,8 +3128,8 @@ export function CourierBoard({
                     <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                     <span>
                       {isCompletingSettlement
-                        ? 'Concluindo entrega...'
-                        : 'Confirmar Pagamento Recebido'}
+                        ? 'Validando e finalizando...'
+                        : 'Finalizar Entrega'}
                     </span>
                   </button>
                 </div>

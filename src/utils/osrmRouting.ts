@@ -137,3 +137,17 @@ export async function fetchOsrmDrivingRoute(
     }
   }
 }
+
+export async function calculateOsrmDistanceKmWithFallback(
+  origin: RouteWaypoint,
+  destination: RouteWaypoint,
+  signal?: AbortSignal
+): Promise<{ distanceKm: number; durationMinutes: number; isFallback: boolean }> {
+  const route = await fetchOsrmDrivingRoute([origin, destination], signal);
+  return {
+    distanceKm: Math.max(1, Number(route.distanceKm.toFixed(1))),
+    durationMinutes: route.durationMinutes,
+    isFallback: route.isFallback,
+  };
+}
+

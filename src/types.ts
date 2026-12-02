@@ -65,6 +65,11 @@ export type PixPaymentMethod = 'pix_direto' | 'pix_plataforma';
 
 export type PaymentStatus = 'pendente_pagamento' | 'pago_lojista' | 'repassado';
 
+export type FinancialCustodyStatus =
+  | 'aguardando_pagamento'
+  | 'retido_em_custodia'
+  | 'liberado_split';
+
 export type PersonType = 'PF' | 'PJ';
 
 export type OrderFlowDirection = 'enviar' | 'receber';
@@ -269,6 +274,13 @@ export interface Order {
   status: OrderStatus;
   paymentMethod?: PixPaymentMethod;
   paymentStatus?: PaymentStatus;
+  financialStatus?: FinancialCustodyStatus;
+  confirmationCode?: string;
+  storePayout?: number;
+  courierSplitPayout?: number;
+  platformCommission?: number;
+  splitReleasedAt?: string;
+  asaasSplitStatus?: string;
   assignedCourierId?: string;
   assignedCourierName?: string;
   assignedCourierAvatarUrl?: string;

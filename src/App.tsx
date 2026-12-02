@@ -62,6 +62,7 @@ import {
   saveMerchantFleetVehiclesInSupabase,
   saveMerchantStorefrontInSupabase,
   seedInitialSupabaseData,
+  simulatePixCustodyPaymentInSupabase,
   submitRatingInSupabase,
   toggleStoreProductActiveInSupabase,
   updateBikeMaxRadiusInSupabase,
@@ -1781,7 +1782,7 @@ export default function App() {
 
       if (allStopsDone) {
         showToast(
-          `Todas as paradas de ${updatedOrder.code} confirmadas! Clique em "Concluir Entrega" para abrir o acerto via QR Code Pix.`
+          `Todas as paradas de ${updatedOrder.code} confirmadas! Solicite o código de 4 dígitos ao cliente e clique em "Finalizar Entrega".`
         );
       } else {
         showToast(`Parada confirmada no Supabase para ${receiverName}.`);
@@ -1795,14 +1796,23 @@ export default function App() {
     }
   };
 
-  const handleCompleteOrder = async (orderId: string) => {
+  const handleCompleteOrder = async (
+    orderId: string,
+    confirmationCode: string
+  ) => {
     const targetOrder = orders.find((o) => o.id === orderId);
-    if (!targetOrder) return;
+    if (!targetOrder) {
+      throw new Error('Pedido não encontrado para finalização.');
+    }
 
     const allDone =
       targetOrder.stops.length > 0 &&
       targetOrder.stops.every((s) => s.delivered);
-    if (!allDone) return;
+    if (!allDone) {
+      throw new Error(
+        'Confirme todas as paradas da corrida antes de finalizar a entrega.'
+      );
+    }
 
     const assignedCourier =
       (currentUser?.id === targetOrder.assignedCourierId
@@ -1815,7 +1825,8 @@ export default function App() {
       const updatedOrder = await completeDeliveryInSupabase(
         orderId,
         assignedCourier,
-        knownProfiles
+        knownProfiles,
+        confirmationCode
       );
       setOrders((prev) =>
         prev.map((o) => (o.id === orderId ? updatedOrder : o))
@@ -1823,13 +1834,44 @@ export default function App() {
       const bonusMsg =
         (updatedOrder.evBonusApplied ?? 0) > 0 ? ' (com -50% Taxa Bike/EV)' : '';
       showToast(
-        `Pagamento confirmado e corrida ${updatedOrder.code} concluída${bonusMsg} no Supabase!`
+        `Código validado! Entrega ${updatedOrder.code} finalizada e split liberado${bonusMsg} no Supabase!`
       );
     } catch (err) {
       const msg =
         err instanceof Error
           ? err.message
           : 'Erro ao finalizar entrega no Supabase.';
+      showToast(`Erro: ${msg}`);
+      throw err instanceof Error ? err : new Error(msg);
+    }
+  };
+
+  const handleSimulatePixCustody = async (orderId: string) => {
+    if (currentUser?.role !== 'admin') {
+      showToast('Ação restrita ao perfil Administrador.');
+      return;
+    }
+
+    try {
+      const updatedOrder = await simulatePixCustodyPaymentInSupabase(
+        orderId,
+        currentUser.role,
+        profiles
+      );
+      setOrders((prev) =>
+        prev.map((o) => (o.id === orderId ? updatedOrder : o))
+      );
+      setWaitingOrders((prev) =>
+        prev.map((o) => (o.id === orderId ? updatedOrder : o))
+      );
+      showToast(
+        `Pagamento PIX simulado para ${updatedOrder.code}: valor retido em custódia até confirmação da entrega!`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Erro ao simular pagamento PIX em custódia.';
       showToast(`Erro Supabase: ${msg}`);
     }
   };
@@ -2761,6 +2803,7 @@ export default function App() {
                 onUpdatePlatformPixKey={handleUpdatePlatformPixKey}
                 onMarkRepasseDone={handleMarkAdminRepasseDone}
                 onConfirmOrderCollected={handleConfirmOrderCollected}
+                onSimulatePixCustody={handleSimulatePixCustody}
               />
             )}
 

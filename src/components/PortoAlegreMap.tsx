@@ -144,15 +144,11 @@ export function PortoAlegreMap({
       zoomControl: true,
     });
 
-    L.tileLayer(
-      'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-      {
-        attribution:
-          '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
-        subdomains: 'abcd',
-        maxZoom: 20,
-      }
-    ).addTo(map);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution:
+        '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+      maxZoom: 19,
+    }).addTo(map);
 
     const routeGroup = L.layerGroup().addTo(map);
     const markersGroup = L.layerGroup().addTo(map);
@@ -161,7 +157,27 @@ export function PortoAlegreMap({
     routeLayerRef.current = routeGroup;
     markersLayerRef.current = markersGroup;
 
+    const refreshSize = () => {
+      if (mapRef.current) {
+        mapRef.current.invalidateSize({ pan: false });
+      }
+    };
+
+    const timer1 = window.setTimeout(refreshSize, 180);
+    const timer2 = window.setTimeout(refreshSize, 500);
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && containerRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        refreshSize();
+      });
+      resizeObserver.observe(containerRef.current);
+    }
+
     return () => {
+      window.clearTimeout(timer1);
+      window.clearTimeout(timer2);
+      resizeObserver?.disconnect();
       map.remove();
       mapRef.current = null;
       routeLayerRef.current = null;
@@ -411,10 +427,10 @@ export function PortoAlegreMap({
         </div>
       </div>
 
-      <div className={`relative z-0 isolate w-full ${heightClass}`}>
+      <div className={`relative z-0 isolate w-full min-h-[300px] ${heightClass}`}>
         <div
           ref={containerRef}
-          className="h-full w-full"
+          className="h-full min-h-[300px] w-full"
           aria-label={title}
         />
 

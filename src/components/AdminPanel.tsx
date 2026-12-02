@@ -109,6 +109,7 @@ import { CourierAvatar, VehiclePlateBadge } from './CourierAvatar';
 import { FipeVehicleFields } from './FipeVehicleFields';
 import {
   ApprovalStatusBadge,
+  FinancialCustodyBadge,
   OrderStatusBadge,
   PaymentStatusBadge,
   PropulsionTag,
@@ -134,6 +135,7 @@ interface AdminPanelProps {
   onUpdatePlatformPixKey: (pixKey: string) => Promise<void>;
   onMarkRepasseDone: (orderId: string) => Promise<void>;
   onConfirmOrderCollected?: (orderId: string) => Promise<void>;
+  onSimulatePixCustody?: (orderId: string) => Promise<void>;
 }
 
 type AdminSectionTab =
@@ -199,6 +201,7 @@ export function AdminPanel({
   onUpdatePlatformPixKey,
   onMarkRepasseDone,
   onConfirmOrderCollected,
+  onSimulatePixCustody,
 }: AdminPanelProps) {
   const [adminTab, setAdminTab] = useState<AdminSectionTab>('cadastros');
   const [vipStatusFilter, setVipStatusFilter] = useState<
@@ -239,6 +242,9 @@ export function AdminPanel({
   const [processingRepasseId, setProcessingRepasseId] = useState<string | null>(
     null
   );
+  const [simulatingCustodyOrderId, setSimulatingCustodyOrderId] = useState<
+    string | null
+  >(null);
 
   // Edit User Modal state
   const [editingProfile, setEditingProfile] = useState<Profile | null>(null);
@@ -370,6 +376,84 @@ export function AdminPanel({
       totalPlatformFees,
     };
   }, [completedOrders]);
+
+  const custodySummary = useMemo(() => {
+    const activeOrders = orders.filter((o) => o.status !== 'Cancelado');
+    const getSplitValues = (o: Order) => {
+      const valorLoja = Number(
+        (o.storePayout ?? o.storefrontOrder?.productsSubtotal ?? 0).toFixed(2)
+      );
+      const valorEntregador = Number(
+        (o.courierSplitPayout ?? o.netCourierPayout ?? o.basePayout).toFixed(2)
+      );
+      const comissao = Number(
+        (
+          o.platformCommission ??
+          o.appliedPlatformFee ??
+          o.standardPlatformFee
+        ).toFixed(2)
+      );
+      return {
+        valorLoja,
+        valorEntregador,
+        comissao,
+        total: Number((valorLoja + valorEntregador + comissao).toFixed(2)),
+      };
+    };
+
+    const inCustodyOrders = activeOrders.filter(
+      (o) =>
+        o.financialStatus === 'retido_em_custodia' ||
+        (o.financialStatus !== 'liberado_split' &&
+          o.paymentStatus === 'pago_lojista')
+    );
+    const releasedSplitOrders = activeOrders.filter(
+      (o) =>
+        o.financialStatus === 'liberado_split' ||
+        (o.status === 'Entregue' && o.paymentStatus === 'repassado')
+    );
+    const awaitingPixOrders = activeOrders.filter(
+      (o) =>
+        (o.financialStatus || 'aguardando_pagamento') ===
+          'aguardando_pagamento' &&
+        o.paymentStatus !== 'pago_lojista' &&
+        o.paymentStatus !== 'repassado'
+    );
+
+    const emCustodiaTotal = inCustodyOrders.reduce(
+      (acc, o) => acc + getSplitValues(o).total,
+      0
+    );
+    const comissaoPrevistaCustodia = inCustodyOrders.reduce(
+      (acc, o) => acc + getSplitValues(o).comissao,
+      0
+    );
+    const liberadoLojaEntregadorTotal = releasedSplitOrders.reduce((acc, o) => {
+      const { valorLoja, valorEntregador } = getSplitValues(o);
+      return acc + valorLoja + valorEntregador;
+    }, 0);
+    const comissaoRotaJustaTotal = releasedSplitOrders.reduce(
+      (acc, o) => acc + getSplitValues(o).comissao,
+      0
+    );
+
+    const custodyQueueOrders = activeOrders.filter(
+      (o) =>
+        o.financialStatus !== 'liberado_split' &&
+        !(o.status === 'Entregue' && o.paymentStatus === 'repassado')
+    );
+
+    return {
+      emCustodiaTotal,
+      inCustodyCount: inCustodyOrders.length,
+      comissaoPrevistaCustodia,
+      liberadoLojaEntregadorTotal,
+      releasedSplitCount: releasedSplitOrders.length,
+      comissaoRotaJustaTotal,
+      awaitingPixCount: awaitingPixOrders.length,
+      custodyQueueOrders,
+    };
+  }, [orders]);
 
   const filteredCompletedOrders = useMemo(() => {
     if (paymentFilter === 'Todos') return completedOrders;
@@ -709,6 +793,16 @@ export function AdminPanel({
       await onConfirmOrderCollected(orderId);
     } finally {
       setCollectingOrderId(null);
+    }
+  };
+
+  const handleSimulatePixCustodyClick = async (orderId: string) => {
+    if (!onSimulatePixCustody) return;
+    setSimulatingCustodyOrderId(orderId);
+    try {
+      await onSimulatePixCustody(orderId);
+    } finally {
+      setSimulatingCustodyOrderId(null);
     }
   };
 
@@ -1780,7 +1874,164 @@ export function AdminPanel({
             )}
           </form>
 
-          {/* Financial Summary Cards */}
+          {/* Custody & Split Summary Cards (Asaas Custody Flow) */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-base font-semibold text-zinc-900">
+                Custódia &amp; Split de Pagamentos (Asaas)
+              </h2>
+              <span className="text-xs text-zinc-500">
+                {custodySummary.awaitingPixCount} pedido(s) aguardando pagamento PIX
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-4">
+                <p className="text-xs font-semibold text-sky-900">
+                  Em Custódia (Aguardando Entrega)
+                </p>
+                <p className="mt-1 font-mono text-xl font-bold text-sky-900 tabular-nums">
+                  {formatBRL(custodySummary.emCustodiaTotal)}
+                </p>
+                <p className="mt-1 text-xs text-sky-800/90">
+                  {custodySummary.inCustodyCount} pedido(s) retido(s) até código de 4 dígitos
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+                <p className="text-xs font-semibold text-emerald-900">
+                  Liberado (Loja + Entregador)
+                </p>
+                <p className="mt-1 font-mono text-xl font-bold text-emerald-700 tabular-nums">
+                  {formatBRL(custodySummary.liberadoLojaEntregadorTotal)}
+                </p>
+                <p className="mt-1 text-xs text-emerald-800">
+                  {custodySummary.releasedSplitCount} split(s) liberado(s) na entrega
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-zinc-200 bg-white p-4">
+                <p className="text-xs font-semibold text-zinc-700">
+                  Comissão Rota Justa
+                </p>
+                <p className="mt-1 font-mono text-xl font-bold text-zinc-900 tabular-nums">
+                  {formatBRL(custodySummary.comissaoRotaJustaTotal)}
+                </p>
+                <p className="mt-1 text-xs text-zinc-500">
+                  Previsto em custódia:{' '}
+                  <span className="font-mono font-semibold text-zinc-800">
+                    {formatBRL(custodySummary.comissaoPrevistaCustodia)}
+                  </span>
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Active Custody Queue & Admin PIX Simulation */}
+          {custodySummary.custodyQueueOrders.length > 0 && (
+            <section className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50/60 p-4 sm:p-5">
+              <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h3 className="font-display text-base font-semibold text-zinc-900">
+                    Pagamentos PIX &amp; Custódia Ativa
+                  </h3>
+                  <p className="text-xs text-zinc-500">
+                    Pedidos aguardando PIX ou retidos em custódia aguardando o código de 4 dígitos no ato da entrega.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                {custodySummary.custodyQueueOrders.map((order) => {
+                  const storePayout =
+                    order.storePayout ?? order.storefrontOrder?.productsSubtotal ?? 0;
+                  const courierSplit =
+                    order.courierSplitPayout ??
+                    order.netCourierPayout ??
+                    order.basePayout;
+                  const commission =
+                    order.platformCommission ??
+                    order.appliedPlatformFee ??
+                    order.standardPlatformFee;
+                  const effectiveCustody =
+                    order.financialStatus ||
+                    (order.paymentStatus === 'pago_lojista'
+                      ? 'retido_em_custodia'
+                      : 'aguardando_pagamento');
+
+                  return (
+                    <article
+                      key={`custody-${order.id}`}
+                      className="rounded-xl border border-zinc-200 bg-white p-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono font-bold text-zinc-900">
+                            {order.code}
+                          </span>
+                          <span className="text-zinc-500">·</span>
+                          <span className="font-medium text-zinc-800">
+                            {order.merchantName}
+                          </span>
+                          <OrderStatusBadge status={order.status} />
+                          <FinancialCustodyBadge status={effectiveCustody} compact />
+                          {order.confirmationCode && (
+                            <span className="rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] font-bold text-zinc-800">
+                              Cód. Cliente: {order.confirmationCode}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-zinc-600">
+                          {storePayout > 0 && (
+                            <span>
+                              Loja:{' '}
+                              <strong className="font-mono text-zinc-900 tabular-nums">
+                                {formatBRL(storePayout)}
+                              </strong>
+                            </span>
+                          )}
+                          <span>
+                            Entregador:{' '}
+                            <strong className="font-mono text-emerald-700 tabular-nums">
+                              {formatBRL(courierSplit)}
+                            </strong>
+                          </span>
+                          <span>
+                            Comissão:{' '}
+                            <strong className="font-mono text-zinc-900 tabular-nums">
+                              {formatBRL(commission)}
+                            </strong>
+                          </span>
+                        </div>
+                      </div>
+
+                      {onSimulatePixCustody &&
+                        effectiveCustody === 'aguardando_pagamento' && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={simulatingCustodyOrderId === order.id}
+                              onClick={() => void handleSimulatePixCustodyClick(order.id)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-60 whitespace-nowrap"
+                            >
+                              <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>
+                                {simulatingCustodyOrderId === order.id
+                                  ? 'Simulando PIX...'
+                                  : 'Simular Pagamento PIX'}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Legacy Repasses Summary Cards */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div className="rounded-xl border border-zinc-200 bg-white p-4">
               <p className="text-xs font-medium text-zinc-500">
@@ -1901,6 +2152,7 @@ export function AdminPanel({
                             {order.pickupNeighborhood} →{' '}
                             {order.destinationNeighborhood}
                           </span>
+                          <FinancialCustodyBadge status={order.financialStatus} compact />
                           <PaymentStatusBadge status={order.paymentStatus} compact />
                           <span className="rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-zinc-700">
                             {formatPaymentMethodLabel(order.paymentMethod)}
@@ -2669,6 +2921,10 @@ export function AdminPanel({
                               : undefined
                           }
                         />
+                        <FinancialCustodyBadge
+                          status={order.financialStatus}
+                          compact
+                        />
                       </div>
 
                       <p className="text-xs text-zinc-600">
@@ -2686,6 +2942,27 @@ export function AdminPanel({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {onSimulatePixCustody &&
+                        order.status !== 'Cancelado' &&
+                        (order.financialStatus || 'aguardando_pagamento') ===
+                          'aguardando_pagamento' &&
+                        order.paymentStatus !== 'pago_lojista' &&
+                        order.paymentStatus !== 'repassado' && (
+                          <button
+                            type="button"
+                            disabled={simulatingCustodyOrderId === order.id}
+                            onClick={() => void handleSimulatePixCustodyClick(order.id)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-700 disabled:opacity-60 whitespace-nowrap"
+                          >
+                            <QrCode className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {simulatingCustodyOrderId === order.id
+                                ? 'Simulando...'
+                                : 'Simular Pagamento PIX'}
+                            </span>
+                          </button>
+                        )}
+
                       {order.status === 'Em Rota' && onConfirmOrderCollected && (
                         <button
                           type="button"
@@ -2767,25 +3044,43 @@ export function AdminPanel({
 
                       <div>
                         <p className="text-[11px] font-medium text-zinc-400">
-                          Taxa / Bônus EV
+                          Split &amp; Taxa / Bônus EV
                         </p>
                         {isEv ? (
                           <p className="mt-0.5 font-mono font-medium text-emerald-700 tabular-nums">
-                            Taxa{' '}
+                            Comissão{' '}
                             {formatBRL(
-                              order.appliedPlatformFee ??
+                              order.platformCommission ??
+                                order.appliedPlatformFee ??
                                 Number((order.standardPlatformFee * 0.5).toFixed(2))
                             )}{' '}
                             (-50% · +{formatBRL(order.evBonusApplied ?? 0)})
                           </p>
                         ) : (
                           <p className="mt-0.5 font-mono text-zinc-700 tabular-nums">
-                            Taxa{' '}
+                            Comissão{' '}
                             {formatBRL(
-                              order.appliedPlatformFee ?? order.standardPlatformFee
+                              order.platformCommission ??
+                                order.appliedPlatformFee ??
+                                order.standardPlatformFee
                             )}
                           </p>
                         )}
+                        <p className="text-[11px] text-zinc-600 font-mono tabular-nums">
+                          Entregador:{' '}
+                          {formatBRL(
+                            order.courierSplitPayout ??
+                              order.netCourierPayout ??
+                              order.basePayout
+                          )}
+                          {(order.storePayout ?? order.storefrontOrder?.productsSubtotal ?? 0) > 0
+                            ? ` · Loja: ${formatBRL(
+                                order.storePayout ??
+                                  order.storefrontOrder?.productsSubtotal ??
+                                  0
+                              )}`
+                            : ''}
+                        </p>
                       </div>
 
                       <div>
@@ -2795,6 +3090,11 @@ export function AdminPanel({
                         <p className="mt-0.5 text-[11px] text-zinc-600 tabular-nums">
                           Criado em {formatDateTimeBR(order.createdAt)}
                         </p>
+                        {order.confirmationCode && (
+                          <p className="text-[11px] font-mono font-bold text-emerald-700 tabular-nums">
+                            Código Cliente (Split): {order.confirmationCode}
+                          </p>
+                        )}
                         {order.collectedAt && (
                           <p className="text-[11px] font-medium text-indigo-700 tabular-nums">
                             Coletado em {formatDateTimeBR(order.collectedAt)}
