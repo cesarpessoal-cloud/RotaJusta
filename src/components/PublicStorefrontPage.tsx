@@ -5,7 +5,10 @@ import {
   CalendarClock,
   CheckCircle2,
   ExternalLink,
+  KeyRound,
   Loader2,
+  Lock,
+  LogIn,
   MapPin,
   MessageCircle,
   Minus,
@@ -15,10 +18,12 @@ import {
   ShoppingBag,
   Store,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import { resolvePortoAlegreCoordinates } from '../constants/portoAlegre';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
+  authenticateOrRegisterStorefrontCustomerInSupabase,
   createDeliveryInSupabase,
   fetchOnlineCourierCountsByVehicleInSupabase,
   fetchPublicMerchantStorefrontInSupabase,
@@ -29,6 +34,7 @@ import {
 import {
   Order,
   PixPaymentMethod,
+  Profile,
   StorefrontOrderSummary,
   StoreProduct,
   VehicleType,
@@ -37,8 +43,11 @@ import {
   calculateUrbanDistanceKm,
   formatFullAddressLine,
   geocodePortoAlegreWithNominatim,
+  parseFullAddressLine,
   StructuredAddressValue,
 } from '../utils/addressLookup';
+import { formatCpfMask, isValidCpf, onlyDigits } from '../utils/documentValidation';
+import { isValidEmail } from '../utils/emailValidation';
 import { calculateOsrmDistanceKmWithFallback } from '../utils/osrmRouting';
 import { formatPickupCode } from '../utils/pickupCode';
 import {
@@ -78,6 +87,9 @@ import {
 interface PublicStorefrontPageProps {
   merchantId: string;
   initialProductId?: string | null;
+  currentUser?: Profile | null;
+  onCustomerAuthenticated?: (profile: Profile) => void;
+  onOpenMyPurchases?: () => void;
   onBackToRotaJusta: () => void;
   backButtonLabel?: string;
   onOpenTracking: (orderCode: string) => void;
@@ -92,6 +104,9 @@ interface CartEntry {
 export function PublicStorefrontPage({
   merchantId,
   initialProductId,
+  currentUser = null,
+  onCustomerAuthenticated,
+  onOpenMyPurchases,
   onBackToRotaJusta,
   backButtonLabel = 'Voltar ao RotaJusta',
   onOpenTracking,
@@ -105,23 +120,89 @@ export function PublicStorefrontPage({
   const [vehicleFilter, setVehicleFilter] = useState<'Todos' | VehicleType>('Todos');
   const [cart, setCart] = useState<Record<string, CartEntry>>({});
 
-  // Checkout & Delivery Address state
-  const [customerName, setCustomerName] = useState('');
-  const [customerPhone, setCustomerPhone] = useState('');
+  // Authenticated buyer & Express Registration / Quick Login state
+  const [authCustomer, setAuthCustomer] = useState<Profile | null>(
+    () => currentUser
+  );
+  const [checkoutAuthMode, setCheckoutAuthMode] = useState<'register' | 'login'>(
+    'register'
+  );
+  const [customerName, setCustomerName] = useState(
+    () => currentUser?.name || ''
+  );
+  const [customerCpf, setCustomerCpf] = useState(() =>
+    currentUser?.documentNumber
+      ? formatCpfMask(currentUser.documentNumber)
+      : currentUser?.document
+      ? formatCpfMask(currentUser.document)
+      : ''
+  );
+  const [customerPhone, setCustomerPhone] = useState(() =>
+    currentUser?.phone ? formatPhoneMask(currentUser.phone) : ''
+  );
+  const [customerEmail, setCustomerEmail] = useState(
+    () => currentUser?.email || ''
+  );
+  const [customerPin, setCustomerPin] = useState('');
+  const [loginPhone, setLoginPhone] = useState('');
+  const [loginPin, setLoginPin] = useState('');
+  const [isAuthenticatingCustomer, setIsAuthenticatingCustomer] =
+    useState(false);
+  const [customerAuthError, setCustomerAuthError] = useState('');
   const [deliveryNote, setDeliveryNote] = useState('');
   const [paymentMethod, setPaymentMethod] =
     useState<PixPaymentMethod>('pix_direto');
-  const [destAddr, setDestAddr] = useState<StructuredAddressValue>({
-    cep: '',
-    street: '',
-    number: '',
-    complement: '',
-    neighborhood: 'Centro Histórico',
-    cityUf: 'Porto Alegre / RS',
+  const [destAddr, setDestAddr] = useState<StructuredAddressValue>(() => {
+    if (currentUser?.address && currentUser.address.trim()) {
+      return parseFullAddressLine(
+        currentUser.address,
+        currentUser.neighborhood && currentUser.neighborhood !== 'Porto Alegre'
+          ? currentUser.neighborhood
+          : 'Centro Histórico'
+      );
+    }
+    return {
+      cep: '',
+      street: '',
+      number: '',
+      complement: '',
+      neighborhood: 'Centro Histórico',
+      cityUf: 'Porto Alegre / RS',
+    };
   });
 
   const [checkoutError, setCheckoutError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    setAuthCustomer(currentUser);
+    setCustomerName((prev) => prev || currentUser.name || '');
+    setCustomerPhone((prev) =>
+      prev || (currentUser.phone ? formatPhoneMask(currentUser.phone) : '')
+    );
+    setCustomerEmail((prev) => prev || currentUser.email || '');
+    setCustomerCpf((prev) => {
+      if (prev) return prev;
+      const digits = onlyDigits(
+        currentUser.documentNumber || currentUser.document || ''
+      );
+      return digits.length === 11 ? formatCpfMask(digits) : prev;
+    });
+    if (currentUser.address && currentUser.address.trim()) {
+      setDestAddr((prev) =>
+        prev.street.trim()
+          ? prev
+          : parseFullAddressLine(
+              currentUser.address!,
+              currentUser.neighborhood &&
+                currentUser.neighborhood !== 'Porto Alegre'
+                ? currentUser.neighborhood
+                : 'Centro Histórico'
+            )
+      );
+    }
+  }, [currentUser]);
 
   // Completed Storefront Order state (Pix QR Code + Tracking)
   const [createdOrder, setCreatedOrder] = useState<Order | null>(null);
@@ -477,34 +558,192 @@ export function PublicStorefrontPage({
     });
   };
 
+  const handleQuickCustomerLogin = async () => {
+    setCustomerAuthError('');
+    setCheckoutError('');
+    if (!isValidBrPhone(loginPhone)) {
+      setCustomerAuthError(
+        'Informe seu WhatsApp cadastrado com DDD (10 ou 11 dígitos).'
+      );
+      return;
+    }
+    if (!/^\d{4}$/.test(loginPin.trim())) {
+      setCustomerAuthError('Digite seu PIN de 4 dígitos para entrar.');
+      return;
+    }
+
+    setIsAuthenticatingCustomer(true);
+    try {
+      const profile = await authenticateOrRegisterStorefrontCustomerInSupabase({
+        mode: 'login',
+        phone: loginPhone,
+        accessPin: loginPin,
+      });
+      setAuthCustomer(profile);
+      setCustomerName(profile.name || '');
+      setCustomerPhone(profile.phone ? formatPhoneMask(profile.phone) : '');
+      setCustomerEmail(profile.email || '');
+      const docDigits = onlyDigits(
+        profile.documentNumber || profile.document || ''
+      );
+      if (docDigits.length === 11) {
+        setCustomerCpf(formatCpfMask(docDigits));
+      }
+      if (profile.address && profile.address.trim()) {
+        setDestAddr(
+          parseFullAddressLine(
+            profile.address,
+            profile.neighborhood && profile.neighborhood !== 'Porto Alegre'
+              ? profile.neighborhood
+              : 'Centro Histórico'
+          )
+        );
+      }
+      setLoginPin('');
+      onCustomerAuthenticated?.(profile);
+    } catch (err) {
+      setCustomerAuthError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível validar seu acesso.'
+      );
+    } finally {
+      setIsAuthenticatingCustomer(false);
+    }
+  };
+
   const handleCheckoutSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!storeData) return;
     setCheckoutError('');
+    setCustomerAuthError('');
 
     if (cartItems.length === 0) {
       setCheckoutError('Adicione pelo menos 1 produto ao carrinho antes de finalizar.');
       return;
     }
-    if (!customerName.trim()) {
-      setCheckoutError('Informe seu nome completo para a entrega.');
-      return;
-    }
-    if (customerPhone.trim() && !isValidBrPhone(customerPhone)) {
-      setCheckoutError(
-        'Informe um WhatsApp válido com DDD (10 ou 11 dígitos, ex.: (51) 99999-0000) ou deixe em branco.'
-      );
-      return;
-    }
+
     if (!destAddr.street.trim()) {
       setCheckoutError(
-        'Informe o CEP ou a rua e número de entrega em Porto Alegre.'
+        'Informe seu endereço completo de entrega (CEP, rua e número em Porto Alegre).'
       );
       return;
     }
 
     const formattedDestAddress = formatFullAddressLine(destAddr);
     const destNb = destAddr.neighborhood.trim() || 'Porto Alegre';
+
+    let verifiedCustomer: Profile | null = authCustomer;
+
+    if (!verifiedCustomer) {
+      if (checkoutAuthMode === 'login') {
+        if (!isValidBrPhone(loginPhone) || !/^\d{4}$/.test(loginPin.trim())) {
+          setCheckoutError(
+            'Entre com seu WhatsApp e PIN de 4 dígitos ou preencha o Cadastro Expresso antes de gerar o pagamento PIX.'
+          );
+          return;
+        }
+        setIsSubmitting(true);
+        try {
+          verifiedCustomer =
+            await authenticateOrRegisterStorefrontCustomerInSupabase({
+              mode: 'login',
+              phone: loginPhone,
+              accessPin: loginPin,
+            });
+          setAuthCustomer(verifiedCustomer);
+          setCustomerName(verifiedCustomer.name || '');
+          setCustomerPhone(
+            verifiedCustomer.phone ? formatPhoneMask(verifiedCustomer.phone) : ''
+          );
+          setCustomerEmail(verifiedCustomer.email || '');
+          onCustomerAuthenticated?.(verifiedCustomer);
+        } catch (err) {
+          setCheckoutError(
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível entrar na sua conta.'
+          );
+          setIsSubmitting(false);
+          return;
+        }
+      } else {
+        const cleanName = customerName.trim();
+        if (cleanName.length < 3 || !/\s+/.test(cleanName)) {
+          setCheckoutError(
+            'Cadastro obrigatório: informe seu Nome Completo (nome e sobrenome) antes de gerar o PIX.'
+          );
+          return;
+        }
+        if (!isValidCpf(customerCpf)) {
+          setCheckoutError(
+            'Cadastro obrigatório: informe um CPF válido com 11 dígitos antes de gerar o PIX.'
+          );
+          return;
+        }
+        if (!isValidBrPhone(customerPhone)) {
+          setCheckoutError(
+            'Cadastro obrigatório: informe seu WhatsApp com DDD (10 ou 11 dígitos).'
+          );
+          return;
+        }
+        if (!isValidEmail(customerEmail)) {
+          setCheckoutError(
+            'Cadastro obrigatório: informe um endereço de E-mail válido.'
+          );
+          return;
+        }
+        if (!/^\d{4}$/.test(customerPin.trim())) {
+          setCheckoutError(
+            'Cadastro obrigatório: crie um PIN de 4 dígitos para acessar a área "Minhas Compras".'
+          );
+          return;
+        }
+
+        setIsSubmitting(true);
+        try {
+          verifiedCustomer =
+            await authenticateOrRegisterStorefrontCustomerInSupabase({
+              mode: 'register',
+              fullName: cleanName,
+              cpf: customerCpf,
+              phone: customerPhone,
+              email: customerEmail,
+              address: formattedDestAddress,
+              neighborhood: destNb,
+              cep: destAddr.cep,
+              accessPin: customerPin.trim(),
+            });
+          setAuthCustomer(verifiedCustomer);
+          onCustomerAuthenticated?.(verifiedCustomer);
+        } catch (err) {
+          setCheckoutError(
+            err instanceof Error
+              ? err.message
+              : 'Não foi possível concluir seu cadastro expresso.'
+          );
+          setIsSubmitting(false);
+          return;
+        }
+      }
+    } else {
+      const activeName = (customerName || verifiedCustomer.name).trim();
+      const activePhone = (customerPhone || verifiedCustomer.phone).trim();
+      if (!activeName) {
+        setCheckoutError('Informe seu nome completo para a entrega.');
+        return;
+      }
+      if (!isValidBrPhone(activePhone) && activePhone.toLowerCase() !== 'admin') {
+        setCheckoutError(
+          'Informe um WhatsApp válido com DDD (10 ou 11 dígitos).'
+        );
+        return;
+      }
+    }
+
+    const buyerName = (customerName || verifiedCustomer.name).trim();
+    const buyerPhone = (customerPhone || verifiedCustomer.phone).trim();
+
     const destCoords =
       destAddr.lat !== undefined && destAddr.lng !== undefined
         ? { lat: destAddr.lat, lng: destAddr.lng }
@@ -541,8 +780,9 @@ export function PublicStorefrontPage({
       productsSubtotal,
       freightTotal: finalFreightPricing.grossTotal,
       grandTotal: finalGrandTotal,
-      customerName: customerName.trim(),
-      customerPhone: customerPhone.trim() || undefined,
+      customerId: verifiedCustomer.id,
+      customerName: buyerName,
+      customerPhone: buyerPhone || undefined,
     };
 
     const itemsText = formatStorefrontItemsSummaryText(storefrontOrder);
@@ -596,7 +836,7 @@ export function PublicStorefrontPage({
           sequence: 1,
           address: formattedDestAddress,
           neighborhood: destNb,
-          expectedRecipient: customerName.trim(),
+          expectedRecipient: buyerName,
           recipientNote: noteCombined,
           lat: destCoords.lat,
           lng: destCoords.lng,
@@ -899,6 +1139,17 @@ export function PublicStorefrontPage({
                         Acompanhar Entrega em Tempo Real ({createdOrder.code})
                       </span>
                     </button>
+
+                    {onOpenMyPurchases && authCustomer && (
+                      <button
+                        type="button"
+                        onClick={onOpenMyPurchases}
+                        className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap"
+                      >
+                        <ShoppingBag className="h-4 w-4" aria-hidden="true" />
+                        <span>Ir para Minhas Compras</span>
+                      </button>
+                    )}
 
                     <a
                       href={whatsappHref}
@@ -1207,57 +1458,320 @@ export function PublicStorefrontPage({
                   onSubmit={(e) => void handleCheckoutSubmit(e)}
                   className="space-y-4 border-t border-zinc-100 pt-4"
                 >
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                      <label
-                        htmlFor="checkout-name"
-                        className="block text-xs font-semibold text-zinc-700 mb-1"
-                      >
-                        Seu Nome Completo
-                      </label>
-                      <input
-                        id="checkout-name"
-                        type="text"
-                        value={customerName}
-                        onChange={(e) => setCustomerName(e.target.value)}
-                        placeholder="Ex: Juliana Martins"
-                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-emerald-600 focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label
-                        htmlFor="checkout-phone"
-                        className="block text-xs font-semibold text-zinc-700 mb-1"
-                      >
-                        WhatsApp para Avisos
-                      </label>
-                      <input
-                        id="checkout-phone"
-                        type="tel"
-                        inputMode="numeric"
-                        maxLength={15}
-                        value={customerPhone}
-                        onChange={(e) =>
-                          setCustomerPhone(formatPhoneMask(e.target.value))
-                        }
-                        placeholder="(51) 99999-0000"
-                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 placeholder:font-sans focus:border-emerald-600 focus:outline-none"
-                      />
-                      {extractPhoneDigits(customerPhone).length > 0 &&
-                        !isValidBrPhone(customerPhone) && (
-                          <p className="mt-1 text-[10px] font-medium text-amber-700">
-                            Digite DDD + número (10 ou 11 dígitos).
-                          </p>
+                  {authCustomer ? (
+                    <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-950">
+                          <UserCheck className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                          <span>Comprador Identificado</span>
+                        </span>
+                        {onOpenMyPurchases && (
+                          <button
+                            type="button"
+                            onClick={onOpenMyPurchases}
+                            className="text-[11px] font-bold text-emerald-800 hover:underline"
+                          >
+                            Ver Minhas Compras →
+                          </button>
                         )}
+                      </div>
+                      <div className="text-xs text-emerald-950 space-y-0.5">
+                        <p className="font-semibold">{authCustomer.name}</p>
+                        <p className="text-[11px] text-emerald-800">
+                          {authCustomer.document ? `CPF/CNPJ: ${authCustomer.document} · ` : ''}
+                          {authCustomer.phone}
+                          {authCustomer.email ? ` · ${authCustomer.email}` : ''}
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 pt-1">
+                        <div>
+                          <label
+                            htmlFor="checkout-name"
+                            className="block text-[11px] font-semibold text-emerald-950 mb-1"
+                          >
+                            Quem vai receber *
+                          </label>
+                          <input
+                            id="checkout-name"
+                            type="text"
+                            value={customerName}
+                            onChange={(e) => setCustomerName(e.target.value)}
+                            placeholder="Nome Completo"
+                            className="w-full rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs text-zinc-900 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="checkout-phone"
+                            className="block text-[11px] font-semibold text-emerald-950 mb-1"
+                          >
+                            WhatsApp para avisos *
+                          </label>
+                          <input
+                            id="checkout-phone"
+                            type="tel"
+                            inputMode="numeric"
+                            maxLength={15}
+                            value={customerPhone}
+                            onChange={(e) =>
+                              setCustomerPhone(formatPhoneMask(e.target.value))
+                            }
+                            placeholder="(51) 99999-0000"
+                            className="w-full rounded-lg border border-emerald-300 bg-white px-3 py-1.5 font-mono text-xs text-zinc-900 focus:border-emerald-600 focus:outline-none"
+                          />
+                        </div>
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div className="rounded-xl border-2 border-amber-300 bg-amber-50/60 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <Lock className="h-3.5 w-3.5 text-amber-800 shrink-0" aria-hidden="true" />
+                          <span className="text-xs font-bold text-amber-950">
+                            Identificação Obrigatória antes do PIX
+                          </span>
+                        </div>
+                        <div className="inline-flex rounded-lg border border-amber-300 bg-white p-0.5 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCheckoutAuthMode('register');
+                              setCustomerAuthError('');
+                            }}
+                            className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                              checkoutAuthMode === 'register'
+                                ? 'bg-amber-600 text-white'
+                                : 'text-zinc-700 hover:bg-zinc-50'
+                            }`}
+                          >
+                            Cadastro Expresso
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCheckoutAuthMode('login');
+                              setCustomerAuthError('');
+                            }}
+                            className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                              checkoutAuthMode === 'login'
+                                ? 'bg-zinc-900 text-white'
+                                : 'text-zinc-700 hover:bg-zinc-50'
+                            }`}
+                          >
+                            Já tenho conta
+                          </button>
+                        </div>
+                      </div>
+
+                      {checkoutAuthMode === 'login' ? (
+                        <div className="space-y-2.5">
+                          <p className="text-[11px] text-amber-900">
+                            Entre com seu WhatsApp e PIN de 4 dígitos para carregar seus dados e acessar <strong>Minhas Compras</strong>.
+                          </p>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <div>
+                              <label
+                                htmlFor="checkout-login-phone"
+                                className="block text-[11px] font-semibold text-zinc-700 mb-1"
+                              >
+                                WhatsApp cadastrado *
+                              </label>
+                              <input
+                                id="checkout-login-phone"
+                                type="tel"
+                                inputMode="numeric"
+                                maxLength={15}
+                                value={loginPhone}
+                                onChange={(e) =>
+                                  setLoginPhone(formatPhoneMask(e.target.value))
+                                }
+                                placeholder="(51) 99999-0000"
+                                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="checkout-login-pin"
+                                className="block text-[11px] font-semibold text-zinc-700 mb-1"
+                              >
+                                PIN de 4 dígitos *
+                              </label>
+                              <input
+                                id="checkout-login-pin"
+                                type="password"
+                                inputMode="numeric"
+                                maxLength={4}
+                                value={loginPin}
+                                onChange={(e) =>
+                                  setLoginPin(
+                                    e.target.value.replace(/\D/g, '').slice(0, 4)
+                                  )
+                                }
+                                placeholder="0000"
+                                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs tracking-[0.3em] text-zinc-900 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={isAuthenticatingCustomer}
+                            onClick={() => void handleQuickCustomerLogin()}
+                            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-zinc-800 disabled:opacity-60"
+                          >
+                            {isAuthenticatingCustomer ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>
+                              {isAuthenticatingCustomer
+                                ? 'Validando...'
+                                : 'Entrar e preencher dados'}
+                            </span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          <p className="text-[11px] text-amber-900">
+                            Preencha seu cadastro expresso obrigatório para gerar o PIX e acessar seus pedidos em <strong>Minhas Compras</strong>.
+                          </p>
+                          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                            <div>
+                              <label
+                                htmlFor="checkout-name"
+                                className="block text-[11px] font-semibold text-zinc-800 mb-1"
+                              >
+                                Nome Completo *
+                              </label>
+                              <input
+                                id="checkout-name"
+                                type="text"
+                                required
+                                value={customerName}
+                                onChange={(e) => setCustomerName(e.target.value)}
+                                placeholder="Ex: Juliana Martins"
+                                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-emerald-600 focus:outline-none"
+                              />
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="checkout-cpf"
+                                className="block text-[11px] font-semibold text-zinc-800 mb-1"
+                              >
+                                CPF *
+                              </label>
+                              <input
+                                id="checkout-cpf"
+                                type="text"
+                                inputMode="numeric"
+                                required
+                                maxLength={14}
+                                value={customerCpf}
+                                onChange={(e) =>
+                                  setCustomerCpf(formatCpfMask(e.target.value))
+                                }
+                                placeholder="000.000.000-00"
+                                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 placeholder:font-sans focus:border-emerald-600 focus:outline-none"
+                              />
+                              {onlyDigits(customerCpf).length > 0 &&
+                                !isValidCpf(customerCpf) && (
+                                  <p className="mt-0.5 text-[10px] font-medium text-red-700">
+                                    CPF inválido (11 dígitos válidos).
+                                  </p>
+                                )}
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="checkout-phone"
+                                className="block text-[11px] font-semibold text-zinc-800 mb-1"
+                              >
+                                WhatsApp *
+                              </label>
+                              <input
+                                id="checkout-phone"
+                                type="tel"
+                                inputMode="numeric"
+                                required
+                                maxLength={15}
+                                value={customerPhone}
+                                onChange={(e) =>
+                                  setCustomerPhone(formatPhoneMask(e.target.value))
+                                }
+                                placeholder="(51) 99999-0000"
+                                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs text-zinc-900 placeholder:font-sans focus:border-emerald-600 focus:outline-none"
+                              />
+                              {extractPhoneDigits(customerPhone).length > 0 &&
+                                !isValidBrPhone(customerPhone) && (
+                                  <p className="mt-0.5 text-[10px] font-medium text-red-700">
+                                    Digite DDD + número (10 ou 11 dígitos).
+                                  </p>
+                                )}
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="checkout-email"
+                                className="block text-[11px] font-semibold text-zinc-800 mb-1"
+                              >
+                                E-mail *
+                              </label>
+                              <input
+                                id="checkout-email"
+                                type="email"
+                                required
+                                value={customerEmail}
+                                onChange={(e) => setCustomerEmail(e.target.value)}
+                                placeholder="seuemail@dominio.com"
+                                className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs text-zinc-900 focus:border-emerald-600 focus:outline-none"
+                              />
+                              {customerEmail.trim().length > 0 &&
+                                !isValidEmail(customerEmail) && (
+                                  <p className="mt-0.5 text-[10px] font-medium text-red-700">
+                                    Informe um e-mail válido.
+                                  </p>
+                                )}
+                            </div>
+                          </div>
+
+                          <div>
+                            <label
+                              htmlFor="checkout-pin"
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-800 mb-1"
+                            >
+                              <KeyRound className="h-3 w-3 text-amber-800" aria-hidden="true" />
+                              <span>PIN de 4 dígitos (para acessar Minhas Compras) *</span>
+                            </label>
+                            <input
+                              id="checkout-pin"
+                              type="password"
+                              inputMode="numeric"
+                              required
+                              maxLength={4}
+                              value={customerPin}
+                              onChange={(e) =>
+                                setCustomerPin(
+                                  e.target.value.replace(/\D/g, '').slice(0, 4)
+                                )
+                              }
+                              placeholder="Crie 4 números (ex: 1234)"
+                              className="w-full sm:w-56 rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono text-xs tracking-[0.25em] text-zinc-900 placeholder:tracking-normal placeholder:font-sans focus:border-emerald-600 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {customerAuthError && (
+                        <p className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700">
+                          {customerAuthError}
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {/* CEP + Endereço de Entrega com Busca Automática */}
                   <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3.5">
                     <AddressAutocompleteFields
                       idPrefix="vitrine-dest"
-                      sectionLabel="Endereço de Entrega (digite o CEP para buscar)"
+                      sectionLabel="Endereço Completo de Entrega * (digite o CEP para buscar)"
                       value={destAddr}
                       onChange={(next) => setDestAddr(next)}
                       compact

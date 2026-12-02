@@ -21,6 +21,7 @@ import {
   Profile,
   PropulsionType,
   Rating,
+  StorefrontOrderSummary,
   StoreProduct,
   UserRole,
   VehicleType,
@@ -31,6 +32,7 @@ import {
   formatCpfOrCnpj,
   formatSmartCpfOrCnpjMask,
   isValidCnpj,
+  isValidCpf,
   onlyDigits,
   validateCpfOrCnpj,
 } from '../utils/documentValidation';
@@ -476,7 +478,17 @@ export function mapDbStatusToOrderStatus(status?: string | null): OrderStatus {
   ) {
     return 'Coletado / Retirado';
   }
-  if (normalized === 'em_rota' || normalized === 'em rota') return 'Em Rota';
+  if (
+    normalized === 'aceito' ||
+    normalized === 'em_coleta' ||
+    normalized === 'em coleta' ||
+    normalized === 'em_rota' ||
+    normalized === 'em rota' ||
+    normalized === 'chegou_no_local' ||
+    normalized === 'chegou no local'
+  ) {
+    return 'Em Rota';
+  }
   if (
     normalized === 'entregue' ||
     normalized === 'concluido' ||
@@ -524,6 +536,35 @@ function formatDeliveryCode(id: string): string {
 }
 
 const COURIER_ID_META_PREFIX = '__RJ_ID__:';
+const CUSTOMER_ADDR_META_PREFIX = '__RJ_ADDR__:';
+
+interface CustomerAddressMeta {
+  addr?: string;
+  nb?: string;
+  cep?: string;
+}
+
+function encodeCustomerAddressMeta(meta: CustomerAddressMeta): string | null {
+  const compact: CustomerAddressMeta = {};
+  if (meta.addr?.trim()) compact.addr = meta.addr.trim();
+  if (meta.nb?.trim()) compact.nb = meta.nb.trim();
+  if (meta.cep?.trim()) compact.cep = meta.cep.trim();
+  if (Object.keys(compact).length === 0) return null;
+  return `${CUSTOMER_ADDR_META_PREFIX}${JSON.stringify(compact)}`;
+}
+
+function decodeCustomerAddressMeta(
+  raw?: string | null
+): CustomerAddressMeta | null {
+  if (!raw || !raw.startsWith(CUSTOMER_ADDR_META_PREFIX)) return null;
+  try {
+    return JSON.parse(
+      raw.slice(CUSTOMER_ADDR_META_PREFIX.length)
+    ) as CustomerAddressMeta;
+  } catch {
+    return null;
+  }
+}
 
 interface CourierIdentityFallbackMeta {
   a?: string;
@@ -650,11 +691,15 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
   const formattedEffectiveDoc =
     formatSmartCpfOrCnpjMask(effectiveDocDigits) || formattedDoc;
 
-  const fallbackMeta = isVipLeadRow
+  const customerAddrMeta = isVipLeadRow
     ? null
-    : decodeCourierIdentityMeta(row.company_legal_name);
+    : decodeCustomerAddressMeta(row.company_legal_name);
+  const fallbackMeta =
+    isVipLeadRow || customerAddrMeta
+      ? null
+      : decodeCourierIdentityMeta(row.company_legal_name);
   const { cleanLegalName, storefront } =
-    fallbackMeta || isVipLeadRow
+    fallbackMeta || isVipLeadRow || customerAddrMeta
       ? { cleanLegalName: undefined, storefront: undefined }
       : decodeStorefrontMetaFromCompanyName(row.company_legal_name);
 
@@ -711,8 +756,15 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
     acceptsMarketing: Boolean(row.accepts_marketing),
     pixKey: row.pix_key || undefined,
     neighborhood:
-      storefront?.storeNeighborhood || fallbackMeta?.nb || 'Porto Alegre',
-    address: storefront?.storeAddress || fallbackMeta?.addr || undefined,
+      storefront?.storeNeighborhood ||
+      fallbackMeta?.nb ||
+      customerAddrMeta?.nb ||
+      'Porto Alegre',
+    address:
+      storefront?.storeAddress ||
+      fallbackMeta?.addr ||
+      customerAddrMeta?.addr ||
+      undefined,
     businessSegment: row.business_segment?.trim() || undefined,
     twoFactorEnabled: Boolean(row.two_factor_enabled),
     avatarUrl: resolvedAvatar,
@@ -976,7 +1028,14 @@ function normalizeOrderFromRows(
       ? 'Coletado / Retirado'
       : baseOrderStatus;
 
-  const extractedStorefrontOrder = decodeStorefrontOrderTag(rawSource);
+  const rawExtractedStorefrontOrder = decodeStorefrontOrderTag(rawSource);
+  const custMatch = rawSource.match(/\[CUST:([a-zA-Z0-9-]+)\]/);
+  const extractedStorefrontOrder = rawExtractedStorefrontOrder
+    ? {
+        ...rawExtractedStorefrontOrder,
+        customerId: rawExtractedStorefrontOrder.customerId || custMatch?.[1] || undefined,
+      }
+    : undefined;
 
   let extractedFleetMeta:
     | {
@@ -1016,6 +1075,7 @@ function normalizeOrderFromRows(
     rawSource
       .replace(/\s*\[PIX:(?:plataforma|direto)\]/g, '')
       .replace(/\s*\[UID:[a-zA-Z0-9-]+\]/g, '')
+      .replace(/\s*\[CUST:[a-zA-Z0-9-]+\]/g, '')
       .replace(/\s*\[DIR:(?:enviar|receber)\]/g, '')
       .replace(/\s*\[VEH:(?:bike|moto|carro|utilitario)\]/gi, '')
       .replace(/\s*\[AGD:[^\]]*\]/g, '')
@@ -1809,10 +1869,13 @@ export async function fetchDeliveriesForMerchant(
     const orFilters = [
       ...ownershipCols.map((col) => `${col}.eq.${safeFilterId}`),
       `source_channel.ilike.%[UID:${safeFilterId}]%`,
+      `source_channel.ilike.%[CUST:${safeFilterId}]%`,
     ];
     query = query.or(orFilters.join(','));
   } else {
-    query = query.ilike('source_channel', `%[UID:${cleanId}]%`);
+    query = query.or(
+      `source_channel.ilike.%[UID:${cleanId}]%,source_channel.ilike.%[CUST:${cleanId}]%`
+    );
   }
 
   const { data, error } = await query;
@@ -1829,7 +1892,39 @@ export async function fetchDeliveriesForMerchant(
 
   return deliveryRows
     .map((d) => normalizeOrderFromRows(d, stopsMap.get(d.id) || [], profileMap))
-    .filter((order) => order.merchantId === cleanId);
+    .filter(
+      (order) =>
+        order.merchantId === cleanId ||
+        order.storefrontOrder?.customerId === cleanId
+    );
+}
+
+export async function fetchDeliveriesForCourier(
+  courierId: string,
+  profilesList?: Profile[]
+): Promise<Order[]> {
+  const cleanId = String(courierId || '').trim();
+  if (!cleanId) return [];
+
+  const { data, error } = await supabase
+    .from('deliveries')
+    .select('*')
+    .eq('driver_id', cleanId)
+    .order('created_at', { ascending: false });
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  const deliveryRows = (data || []) as DbDeliveryRow[];
+  const stopsMap = await fetchStopsForDeliveries(deliveryRows.map((d) => d.id));
+  const profileMap = new Map(
+    (profilesList || []).map((p) => [p.id, p] as const)
+  );
+
+  return deliveryRows
+    .map((d) => normalizeOrderFromRows(d, stopsMap.get(d.id) || [], profileMap))
+    .filter((order) => order.assignedCourierId === cleanId);
 }
 
 export async function fetchWaitingDeliveries(
@@ -2055,6 +2150,166 @@ export async function insertProfileInSupabase(
         throw new Error('Este telefone já está cadastrado no RotaJusta.');
       }
       throw new Error('Este CPF/CNPJ já está cadastrado no RotaJusta.');
+    }
+    throw new Error(error.message);
+  }
+
+  return normalizeProfileFromRow(data as unknown as DbProfileRow);
+}
+
+export interface StorefrontCustomerAuthInput {
+  mode: 'login' | 'register';
+  fullName?: string;
+  cpf?: string;
+  phone: string;
+  email?: string;
+  address?: string;
+  neighborhood?: string;
+  cep?: string;
+  accessPin: string;
+}
+
+export async function authenticateOrRegisterStorefrontCustomerInSupabase(
+  input: StorefrontCustomerAuthInput
+): Promise<Profile> {
+  const rawPhone = (input.phone || '').trim();
+  const cleanPin = (input.accessPin || '').trim();
+
+  if (!isValidBrPhone(rawPhone)) {
+    throw new Error(
+      'Informe um WhatsApp válido com DDD (10 ou 11 dígitos, ex.: (51) 99999-0000).'
+    );
+  }
+  if (!/^\d{4}$/.test(cleanPin)) {
+    throw new Error('Informe um PIN numérico de 4 dígitos para acesso a "Minhas Compras".');
+  }
+
+  if (input.mode === 'login') {
+    const logged = await loginWithPhoneAndPin(rawPhone, cleanPin);
+    if (!logged) {
+      throw new Error('WhatsApp ou PIN de 4 dígitos incorretos. Confira seus dados e tente novamente.');
+    }
+    if (logged.approvalStatus === 'Bloqueado') {
+      throw new Error('Esta conta está bloqueada no momento.');
+    }
+    return logged;
+  }
+
+  const cleanName = (input.fullName || '').trim();
+  if (cleanName.length < 3 || !/\s+/.test(cleanName)) {
+    throw new Error('Informe seu Nome Completo (nome e sobrenome).');
+  }
+
+  const cpfDigits = onlyDigits(input.cpf || '');
+  if (!isValidCpf(cpfDigits)) {
+    throw new Error(
+      'Informe um CPF válido com 11 dígitos (não são aceitos números repetidos ou inválidos).'
+    );
+  }
+
+  const cleanEmail = normalizeEmail(input.email || '');
+  if (!isValidEmail(cleanEmail)) {
+    throw new Error('Informe um endereço de e-mail válido (ex.: nome@dominio.com).');
+  }
+
+  const cleanAddress = (input.address || '').trim();
+  if (cleanAddress.length < 4) {
+    throw new Error('Informe seu endereço completo de entrega (CEP, rua e número).');
+  }
+
+  const normalizedPhone = normalizeBrPhoneForStorage(rawPhone);
+  const candidatePhones = formatBrPhoneVariants(rawPhone);
+
+  // Verifica se já existe conta com este WhatsApp, CPF ou E-mail.
+  // Por segurança, nunca sobrescreve nem autentica sem conferir o PIN correspondente.
+  const existingChecks = await Promise.all([
+    candidatePhones.length > 0
+      ? supabase
+          .from('profiles')
+          .select('id, access_pin')
+          .in('phone', candidatePhones)
+          .limit(1)
+      : Promise.resolve({ data: [], error: null }),
+    supabase
+      .from('profiles')
+      .select('id, access_pin')
+      .eq('document_number', cpfDigits)
+      .limit(1),
+    supabase
+      .from('profiles')
+      .select('id, access_pin')
+      .ilike('email', cleanEmail)
+      .limit(1),
+  ]);
+
+  for (const res of existingChecks) {
+    if (res.error) {
+      throw new Error(res.error.message);
+    }
+    const existingRow = (res.data?.[0] as { id?: string; access_pin?: string } | undefined);
+    if (existingRow?.id) {
+      if (String(existingRow.access_pin || '').trim() === cleanPin) {
+        const verified = await fetchProfileByIdInSupabase(existingRow.id);
+        if (verified) {
+          if (verified.approvalStatus === 'Bloqueado') {
+            throw new Error('Esta conta está bloqueada no momento.');
+          }
+          return verified;
+        }
+      }
+      throw new Error(
+        'Já existe uma conta cadastrada com este CPF, WhatsApp ou e-mail. Use a aba "Já tenho conta" e informe seu PIN de 4 dígitos.'
+      );
+    }
+  }
+
+  const addrMetaEncoded = encodeCustomerAddressMeta({
+    addr: cleanAddress,
+    nb: input.neighborhood?.trim() || 'Porto Alegre',
+    cep: input.cep?.trim() || undefined,
+  });
+
+  const basePayload: Record<string, unknown> = {
+    name: cleanName,
+    phone: normalizedPhone,
+    email: cleanEmail,
+    role: 'lojista' as UserRole,
+    person_type: 'PF' as PersonType,
+    document_number: cpfDigits,
+    company_legal_name: addrMetaEncoded,
+    vehicle_type: null,
+    propulsion: null,
+    max_radius_km: null,
+    cnh_ear: false,
+    status: 'aprovado' as DbApprovalStatus,
+    access_pin: cleanPin,
+    pix_key: null,
+  };
+
+  const { data, error } = await runProfileQuery<DbProfileRow>(
+    (cols, includeMarketing) => {
+      const insertPayload: Record<string, unknown> = { ...basePayload };
+      if (includeMarketing) {
+        insertPayload.accepts_marketing = false;
+      }
+      return supabase
+        .from('profiles')
+        .insert(insertPayload)
+        .select(cols)
+        .single();
+    }
+  );
+
+  if (error) {
+    const errLower = (error.message || '').toLowerCase();
+    if (
+      error.code === '23505' ||
+      errLower.includes('23505') ||
+      errLower.includes('duplicate key')
+    ) {
+      throw new Error(
+        'Já existe uma conta cadastrada com este CPF, WhatsApp ou e-mail. Use a aba "Já tenho conta" para entrar com seu PIN.'
+      );
     }
     throw new Error(error.message);
   }
@@ -3036,7 +3291,24 @@ export async function createDeliveryInSupabase(order: Order): Promise<Order> {
     sourceTags.push(`[AGD:${modeTag}|${ready}|${deadline}]`);
   }
   if (order.storefrontOrder) {
-    sourceTags.push(encodeStorefrontOrderTag(order.storefrontOrder));
+    const safeStorefrontSummary: StorefrontOrderSummary = {
+      items: order.storefrontOrder.items,
+      productsSubtotal: order.storefrontOrder.productsSubtotal,
+      freightTotal: order.storefrontOrder.freightTotal,
+      grandTotal: order.storefrontOrder.grandTotal,
+      ...(order.storefrontOrder.customerId
+        ? { customerId: order.storefrontOrder.customerId }
+        : {}),
+      customerName: order.storefrontOrder.customerName,
+      ...(order.storefrontOrder.customerPhone
+        ? { customerPhone: order.storefrontOrder.customerPhone }
+        : {}),
+    };
+    sourceTags.push(encodeStorefrontOrderTag(safeStorefrontSummary));
+    const cleanCustomerId = String(order.storefrontOrder.customerId || '').trim();
+    if (cleanCustomerId) {
+      sourceTags.push(`[CUST:${cleanCustomerId}]`);
+    }
   }
   const confirmationCode =
     order.confirmationCode && /^\d{4}$/.test(order.confirmationCode)

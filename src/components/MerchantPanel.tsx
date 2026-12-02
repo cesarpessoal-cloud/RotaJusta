@@ -2,29 +2,19 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
-  ArrowUpRight,
   BellRing,
   Bike,
   CalendarClock,
-  Camera,
-  Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Clock,
-  Copy,
   ExternalLink,
-  Hash,
   MapPin,
-  MessageCircle,
   Package,
   PackageCheck,
   Plus,
   Printer,
   QrCode,
-  Search,
   Send,
-  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Store,
@@ -47,7 +37,6 @@ import {
 import { calculateOsrmDistanceKmWithFallback } from '../utils/osrmRouting';
 import { generateConfirmationCode4Digits } from '../lib/supabaseService';
 import { AddressAutocompleteFields } from './AddressAutocompleteFields';
-import { CourierAvatar, VehiclePlateBadge } from './CourierAvatar';
 import {
   CargoSize,
   DeliveryStop,
@@ -65,12 +54,9 @@ import {
   StoreProduct,
   VehicleType,
 } from '../types';
-import { formatVehicleModelAndColor } from '../utils/courierIdentity';
-import { formatPaymentMethodLabel } from '../utils/pix';
 import {
   calculatePricing,
   formatBRL,
-  formatDateTimeBR,
   formatVehicleModalDisplayName,
   getCompatibleVehiclesForOrderType,
   getDefaultVehicleForOrderType,
@@ -86,16 +72,8 @@ import {
   normalizeCodeSearchQuery,
 } from '../utils/pickupCode';
 import {
-  buildMerchantShareWhatsAppMessage,
-  buildTrackingUrl,
-  buildWhatsAppUrl,
-  extractBrPhoneDigits,
-  formatShortTimeBR,
-  getOrderShortSummary,
-  isOrderAssignedActive,
   isOrderFinished,
   isOrderInProgress,
-  QUICK_NOTICE_META,
 } from '../utils/quickNotice';
 import {
   formatPickupScheduleLabel,
@@ -104,8 +82,6 @@ import {
 } from '../utils/schedule';
 import {
   countOnlineCouriersByVehicle,
-  getNextAvailableSuperiorVehicle,
-  getNextSuperiorVehicle,
   getTotalOnlineCouriersFromMap,
   resolveVehicleWithOnlineFallback,
 } from '../utils/vehicleCompatibility';
@@ -116,12 +92,12 @@ import {
   isPessoaJuridicaProfile,
   mapPjFleetCategoryToVehicleType,
 } from '../utils/storefront';
-import { EvBadge, FreightBadge, OrderStatusBadge, PaymentStatusBadge, PropulsionTag } from './EvBadge';
+import { playRotaJustaAlert } from '../utils/soundAlert';
+import { FreightBadge } from './EvBadge';
 import { MapStopPoint, PortoAlegreMap } from './PortoAlegreMap';
-import { PixQrCodeSettlement } from './PixQrCodeSettlement';
-import { OrderRatingBox, RatingBadge } from './RatingWidgets';
 import { DeliveryLabelPrintModal } from './DeliveryLabelPrintModal';
 import { MerchantFleetTab } from './MerchantFleetTab';
+import { MerchantOrdersListSection } from './MerchantOrdersListSection';
 import { MerchantVitrineTab } from './MerchantVitrineTab';
 
 interface MerchantPanelProps {
@@ -402,10 +378,54 @@ export function MerchantPanel({
     };
   }, []);
 
+  const [newSaleAlertOrder, setNewSaleAlertOrder] = useState<Order | null>(
+    null
+  );
+  const seenStorefrontSaleIdsRef = useRef<Set<string>>(new Set());
+  const seededSalesOwnerRef = useRef<string>('');
+
   const scopedOwnerId = lockedMerchant?.id || activeMerchant?.id || '';
   const scopedOrders = useMemo(() => {
     if (!scopedOwnerId) return [];
-    return orders.filter((order) => order.merchantId === scopedOwnerId);
+    return orders.filter(
+      (order) =>
+        order.merchantId === scopedOwnerId ||
+        order.storefrontOrder?.customerId === scopedOwnerId
+    );
+  }, [orders, scopedOwnerId]);
+
+  useEffect(() => {
+    if (!scopedOwnerId) return;
+    const storeSales = orders.filter(
+      (order) =>
+        order.merchantId === scopedOwnerId && Boolean(order.storefrontOrder)
+    );
+
+    if (seededSalesOwnerRef.current !== scopedOwnerId) {
+      seededSalesOwnerRef.current = scopedOwnerId;
+      seenStorefrontSaleIdsRef.current = new Set(storeSales.map((o) => o.id));
+      setNewSaleAlertOrder(null);
+      return;
+    }
+
+    const newlyArrivedSales = storeSales.filter(
+      (o) => !seenStorefrontSaleIdsRef.current.has(o.id)
+    );
+    if (newlyArrivedSales.length === 0) return;
+
+    for (const sale of newlyArrivedSales) {
+      seenStorefrontSaleIdsRef.current.add(sale.id);
+    }
+
+    const activeNewSale =
+      newlyArrivedSales.find((o) => !isOrderFinished(o.status)) ||
+      newlyArrivedSales[0];
+    if (activeNewSale) {
+      setNewSaleAlertOrder(activeNewSale);
+      void playRotaJustaAlert(
+        `Nova venda recebida na sua vitrine! Pedido ${activeNewSale.code}.`
+      );
+    }
   }, [orders, scopedOwnerId]);
 
   const hasWaitingOrders = useMemo(
@@ -1454,6 +1474,115 @@ export function MerchantPanel({
         />
       ) : (
         <>
+          {newSaleAlertOrder && (
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="rounded-2xl border-2 border-amber-400 bg-gradient-to-r from-emerald-700 to-emerald-600 p-4 text-white shadow-lg flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400 text-zinc-950 shrink-0 animate-bounce">
+                  <BellRing className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div className="space-y-0.5 text-xs sm:text-sm">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded bg-amber-400 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-zinc-950">
+                      Nova Venda Recebida!
+                    </span>
+                    <span className="rounded bg-zinc-950/80 px-2 py-0.5 font-mono text-xs font-bold text-white">
+                      {newSaleAlertOrder.code}
+                    </span>
+                  </div>
+                  <p className="font-bold">
+                    Cliente: {newSaleAlertOrder.storefrontOrder?.customerName || 'Comprador da Vitrine'} · Total{' '}
+                    <span className="font-mono">
+                      {formatBRL(
+                        newSaleAlertOrder.storefrontOrder?.grandTotal ??
+                          newSaleAlertOrder.grossTotal
+                      )}
+                    </span>
+                  </p>
+                  {newSaleAlertOrder.storefrontOrder && (
+                    <p className="text-xs text-emerald-50">
+                      {newSaleAlertOrder.storefrontOrder.items
+                        .map((it) => `${it.quantity}x ${it.name}`)
+                        .join(', ')}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrdersScopeTab('em_curso');
+                    setStatusFilter('Todos');
+                    setExpandedOrderId(newSaleAlertOrder.id);
+                    const targetEl = document.getElementById(
+                      'merchant-orders-priority-section'
+                    );
+                    targetEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-50"
+                >
+                  <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Ver Pedido</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewSaleAlertOrder(null)}
+                  className="rounded-xl border border-white/40 bg-white/15 px-3 py-2 text-xs font-semibold text-white hover:bg-white/25"
+                >
+                  Ciente
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Priority Section at Top: Minhas Vendas e Pedidos */}
+          <MerchantOrdersListSection
+            sectionId="merchant-orders-priority-section"
+            isPfAccount={isPfAccount}
+            scopedOwnerId={scopedOwnerId}
+            ordersScopeTab={ordersScopeTab}
+            onChangeOrdersScopeTab={setOrdersScopeTab}
+            onResetStatusFilter={setStatusFilter}
+            searchQuery={searchQuery}
+            onChangeSearchQuery={setSearchQuery}
+            filteredOrders={filteredOrders}
+            counts={counts}
+            expandedOrderId={expandedOrderId}
+            onToggleExpandOrder={setExpandedOrderId}
+            collectingOrderId={collectingOrderId}
+            upgradingOrderId={upgradingOrderId}
+            confirmingPayOrderId={confirmingPayOrderId}
+            copiedOrderId={copiedOrderId}
+            openPixQrOrderIds={openPixQrOrderIds}
+            onTogglePixQrOrder={(orderId, nextOpen) =>
+              setOpenPixQrOrderIds((prev) => ({
+                ...prev,
+                [orderId]: nextOpen,
+              }))
+            }
+            nowMs={nowMs}
+            onlineCountsByVehicle={onlineCountsByVehicle}
+            platformPixKey={platformPixKey}
+            ratings={ratings}
+            evaluatorId={evaluatorId}
+            onUpgradeOrderVehicle={
+              onUpgradeOrderVehicle ? handleUpgradeOrderVehicleClick : undefined
+            }
+            onConfirmOrderCollected={
+              onConfirmOrderCollected ? handleConfirmCollectedClick : undefined
+            }
+            onConfirmPixPayment={handleConfirmPixClick}
+            onCopyPixKey={handleCopyPixKey}
+            onOpenOrderTracking={onOpenOrderTracking}
+            onPrintLabel={setPrintingLabelOrder}
+            onOpenPhotoModal={setPhotoModal}
+            onSubmitRating={onSubmitRating}
+          />
+
           {/* Intro / Business Rules Summary Strip */}
           <section className="flex flex-col gap-4 border-b border-zinc-200 pb-6 lg:flex-row lg:items-end lg:justify-between">
             <div className="max-w-2xl space-y-1.5">
@@ -3089,1060 +3218,6 @@ export function MerchantPanel({
             )}
           </div>
         </aside>
-      </section>
-
-      {/* Orders List: Em curso vs Finalizados */}
-      <section className="space-y-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-xl font-semibold text-zinc-900">
-                Pedidos e Entregas
-              </h2>
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
-                <span>Auto-atualização 5s</span>
-              </span>
-            </div>
-            <p className="text-xs text-zinc-500">
-              Acompanhe pedidos em curso em tempo real (sem recarregar a página) ou consulte os finalizados.
-            </p>
-          </div>
-
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-            <div
-              role="tablist"
-              aria-label="Filtrar pedidos em curso ou finalizados"
-              className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 bg-zinc-100 p-1"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={ordersScopeTab === 'em_curso'}
-                onClick={() => {
-                  setOrdersScopeTab('em_curso');
-                  setStatusFilter('Todos');
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  ordersScopeTab === 'em_curso'
-                    ? 'bg-white text-emerald-800 shadow-xs'
-                    : 'text-zinc-600 hover:text-zinc-900'
-                }`}
-              >
-                <span>Em curso</span>
-                <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[11px] font-bold text-emerald-800 tabular-nums">
-                  {counts.inProgress}
-                </span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={ordersScopeTab === 'finalizados'}
-                onClick={() => {
-                  setOrdersScopeTab('finalizados');
-                  setStatusFilter('Todos');
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  ordersScopeTab === 'finalizados'
-                    ? 'bg-white text-zinc-900 shadow-xs'
-                    : 'text-zinc-600 hover:text-zinc-900'
-                }`}
-              >
-                <span>Finalizados</span>
-                <span className="rounded bg-zinc-200/80 px-1.5 py-0.5 font-mono text-[11px] font-bold text-zinc-700 tabular-nums">
-                  {counts.finished}
-                </span>
-              </button>
-            </div>
-
-            <div className="relative">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar #RS-XXXX, cliente..."
-                aria-label="Buscar pedidos por código #RS-XXXX, cliente ou bairro"
-                className="w-full sm:w-56 rounded-lg border border-zinc-300 bg-white pl-8 pr-3 py-1.5 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-emerald-600 focus:outline-none"
-              />
-            </div>
-          </div>
-        </div>
-
-        {filteredOrders.length === 0 ? (
-          <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center space-y-2">
-            <p className="text-sm font-medium text-zinc-800">
-              {ordersScopeTab === 'em_curso'
-                ? 'Nenhum pedido em curso no momento.'
-                : 'Nenhum pedido finalizado encontrado.'}
-            </p>
-            <p className="text-xs text-zinc-500">
-              {ordersScopeTab === 'em_curso'
-                ? 'Publique uma nova entrega acima ou altere sua busca.'
-                : 'Pedidos entregues ou cancelados aparecerão aqui.'}
-            </p>
-          </div>
-        ) : (
-          <div className="divide-y divide-zinc-200 rounded-xl border border-zinc-200 bg-white overflow-hidden">
-            {filteredOrders.map((order) => {
-              const deliveredStops = order.stops.filter((s) => s.delivered).length;
-              const isExpanded = expandedOrderId === order.id;
-              const orderScheduleLabel = formatPickupScheduleLabel(
-                order.pickupSchedule
-              );
-              const customerDisplay =
-                order.storefrontOrder?.customerName ||
-                order.stops[0]?.expectedRecipient ||
-                order.destinationNeighborhood;
-              const shortSummary = getOrderShortSummary(order);
-              const isInProgress = isOrderInProgress(order.status);
-              const isAssignedActive = isOrderAssignedActive(order.status);
-              const isCollecting = collectingOrderId === order.id;
-
-              // Compute 3-min upgrade info for Aguardando orders
-              const createdMs = new Date(order.createdAt).getTime();
-              const elapsedMs = Number.isNaN(createdMs)
-                ? 0
-                : Math.max(0, nowMs - createdMs);
-              const canShowUpgrade =
-                order.status === 'Aguardando' && elapsedMs >= 3 * 60 * 1000;
-              const currentVehicle =
-                order.requestedVehicle ||
-                getDefaultVehicleForOrderType(order.type);
-              const allowedForType = getCompatibleVehiclesForOrderType(
-                order.type
-              );
-              const nextAvailableVehicle = canShowUpgrade
-                ? getNextAvailableSuperiorVehicle(
-                    currentVehicle,
-                    onlineCountsByVehicle,
-                    allowedForType
-                  ) || getNextSuperiorVehicle(currentVehicle, allowedForType)
-                : null;
-              const isUpgrading = upgradingOrderId === order.id;
-              const isPaymentPending =
-                !order.paymentStatus ||
-                order.paymentStatus === 'pendente_pagamento';
-              const orderTrackingUrl = buildTrackingUrl(order.code);
-              const collectedShortTime = formatShortTimeBR(order.collectedAt);
-
-              return (
-                <div
-                  key={order.id}
-                  className="p-4 sm:p-5 transition-colors hover:bg-zinc-50/40"
-                >
-                  {/* Clean Primary Row: Code/Customer · Status Badge · Short Summary · Primary Next Action */}
-                  <div className="flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
-                    <div className="space-y-1.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-sm font-bold text-zinc-950">
-                          {order.code}
-                        </span>
-                        <span className="text-sm font-semibold text-zinc-900 truncate">
-                          {customerDisplay}
-                        </span>
-                        <OrderStatusBadge
-                          status={order.status}
-                          timestamp={
-                            order.status === 'Coletado / Retirado'
-                              ? order.collectedAt
-                              : undefined
-                          }
-                        />
-                        {order.assignedCourierName && (
-                          <span className="text-xs text-zinc-500">
-                            · {order.assignedCourierName}
-                          </span>
-                        )}
-                      </div>
-
-                      <p className="text-xs text-zinc-600">
-                        {shortSummary}
-                        <span aria-hidden="true"> · </span>
-                        <strong className="font-mono font-semibold text-zinc-900 tabular-nums">
-                          {formatBRL(order.grossTotal)}
-                        </strong>
-                        {order.status === 'Coletado / Retirado' &&
-                          collectedShortTime && (
-                            <span className="text-indigo-700 font-medium">
-                              {' '}
-                              · Retirado às {collectedShortTime}
-                            </span>
-                          )}
-                      </p>
-
-                      {isAssignedActive && order.courierQuickNotice && (
-                        <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-800">
-                          <BellRing
-                            className="h-3.5 w-3.5 text-emerald-600 shrink-0"
-                            aria-hidden="true"
-                          />
-                          <span>
-                            {QUICK_NOTICE_META[order.courierQuickNotice.type].clientHeadline}{' '}
-                            <span className="font-mono text-[11px] text-emerald-700 tabular-nums">
-                              ({formatShortTimeBR(order.courierQuickNotice.updatedAt)})
-                            </span>
-                          </span>
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {/* Primary Next-Action CTA on Em Curso cards */}
-                      {isInProgress && (
-                        <>
-                          {canShowUpgrade &&
-                          nextAvailableVehicle &&
-                          onUpgradeOrderVehicle ? (
-                            <button
-                              type="button"
-                              disabled={isUpgrading}
-                              onClick={() =>
-                                void handleUpgradeOrderVehicleClick(
-                                  order.id,
-                                  nextAvailableVehicle
-                                )
-                              }
-                              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-amber-700 disabled:opacity-60 whitespace-nowrap"
-                            >
-                              <ArrowUpRight
-                                className="h-3.5 w-3.5 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {isUpgrading
-                                  ? 'Ampliando...'
-                                  : 'Ampliar para próxima categoria disponível'}
-                              </span>
-                            </button>
-                          ) : order.status === 'Em Rota' &&
-                            onConfirmOrderCollected ? (
-                            <button
-                              type="button"
-                              disabled={isCollecting}
-                              onClick={() =>
-                                void handleConfirmCollectedClick(order.id)
-                              }
-                              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap"
-                            >
-                              <PackageCheck
-                                className="h-3.5 w-3.5 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                {isCollecting
-                                  ? 'Confirmando...'
-                                  : 'Pedido coletado / retirado'}
-                              </span>
-                            </button>
-                          ) : order.status === 'Coletado / Retirado' &&
-                            isPaymentPending ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setExpandedOrderId(order.id);
-                                setOpenPixQrOrderIds((prev) => ({
-                                  ...prev,
-                                  [order.id]: true,
-                                }));
-                              }}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 whitespace-nowrap"
-                            >
-                              <QrCode
-                                className="h-3.5 w-3.5 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>Pagar / Confirmar Pix</span>
-                            </button>
-                          ) : onOpenOrderTracking ? (
-                            <button
-                              type="button"
-                              onClick={() => onOpenOrderTracking(order.code)}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 whitespace-nowrap"
-                            >
-                              <ExternalLink
-                                className="h-3.5 w-3.5 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>Acompanhar Rastreio</span>
-                            </button>
-                          ) : (
-                            <a
-                              href={orderTrackingUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-emerald-700 whitespace-nowrap"
-                            >
-                              <ExternalLink
-                                className="h-3.5 w-3.5 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>Acompanhar Rastreio</span>
-                            </a>
-                          )}
-                        </>
-                      )}
-
-                      {!isInProgress && (
-                        <PaymentStatusBadge status={order.paymentStatus} compact />
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => setPrintingLabelOrder(order)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-zinc-950 px-3 py-2 text-xs font-semibold text-white hover:bg-zinc-800 whitespace-nowrap"
-                      >
-                        <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Imprimir Comanda / Etiqueta</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedOrderId(isExpanded ? null : order.id)
-                        }
-                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap"
-                      >
-                        <span>
-                          {isExpanded ? 'Ocultar detalhes' : 'Detalhes e Mapa'}
-                        </span>
-                        {isExpanded ? (
-                          <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                        ) : (
-                          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Expanded Secondary Details (Map, Courier ID, Pickup Code, Pix QR, Stops) */}
-                  {isExpanded && (
-                    <div className="mt-4 space-y-4 border-t border-zinc-100 pt-4">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-600">
-                        <span>
-                          Coleta: <strong>{order.pickupAddress}</strong> ({order.pickupNeighborhood})
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          Criado em{' '}
-                          <span className="font-mono tabular-nums">
-                            {formatDateTimeBR(order.createdAt)}
-                          </span>
-                        </span>
-                        {order.requestedVehicle && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>
-                              Modal: {formatVehicleModalDisplayName(order.requestedVehicle)}
-                            </span>
-                          </>
-                        )}
-                        {orderScheduleLabel && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-medium text-amber-800">
-                              {orderScheduleLabel}
-                            </span>
-                          </>
-                        )}
-                        {order.assignedCourierName && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums">
-                              {deliveredStops}/{order.stops.length} paradas concluídas
-                            </span>
-                          </>
-                        )}
-                      </div>
-
-                      {order.type === 'frete' && order.freightDetails && (
-                        <p className="text-xs text-zinc-600">
-                          Carga: <strong>{order.freightDetails.cargoDescription}</strong>{' '}
-                          · Porte{' '}
-                          {order.freightDetails.cargoSize === 'grande'
-                            ? 'Grande/Volumoso'
-                            : 'Médio'}{' '}
-                          ·{' '}
-                          {order.freightDetails.includeHelper
-                            ? 'Com ajudante'
-                            : 'Sem ajudante'}{' '}
-                          · Acesso: {order.freightDetails.accessNote}
-                        </p>
-                      )}
-
-                      {order.storefrontOrder && (
-                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 space-y-2 text-xs">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 font-bold text-emerald-950">
-                              <ShoppingBag
-                                className="h-3.5 w-3.5 text-emerald-700"
-                                aria-hidden="true"
-                              />
-                              <span>
-                                Pedido da Vitrine · Cliente:{' '}
-                                {order.storefrontOrder.customerName}
-                                {order.storefrontOrder.customerPhone
-                                  ? ` (${order.storefrontOrder.customerPhone})`
-                                  : ''}
-                              </span>
-                            </span>
-                            <span className="font-mono font-bold text-emerald-900 tabular-nums">
-                              Total c/ frete:{' '}
-                              {formatBRL(order.storefrontOrder.grandTotal)}
-                            </span>
-                          </div>
-                          <ul className="space-y-1 text-zinc-700">
-                            {order.storefrontOrder.items.map((item) => (
-                              <li
-                                key={`${order.id}-${item.productId}-${item.name}`}
-                                className="flex items-center justify-between gap-2"
-                              >
-                                <span>
-                                  <strong className="font-mono text-zinc-900">
-                                    {item.quantity}x
-                                  </strong>{' '}
-                                  {item.name}
-                                </span>
-                                <span className="font-mono text-zinc-900 tabular-nums">
-                                  {formatBRL(item.lineTotal)}
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
-                          <p className="border-t border-emerald-200/80 pt-1.5 text-[11px] text-emerald-950 flex flex-wrap gap-x-3 gap-y-0.5 font-mono tabular-nums">
-                            <span>
-                              Produtos:{' '}
-                              {formatBRL(order.storefrontOrder.productsSubtotal)}
-                            </span>
-                            <span>
-                              Frete RotaJusta:{' '}
-                              {formatBRL(order.storefrontOrder.freightTotal)}
-                            </span>
-                          </p>
-                        </div>
-                      )}
-
-                      {/* Cartão de Identificação Visual e Segurança do Entregador */}
-                      {order.status !== 'Aguardando' &&
-                        order.assignedCourierName &&
-                        (() => {
-                          const vehicleModelAndColor = formatVehicleModelAndColor(
-                            order.assignedCourierVehicleModel,
-                            order.assignedCourierVehicleColor
-                          );
-                          const isBikeCourier =
-                            order.assignedCourierVehicleType === 'Bike';
-
-                          return (
-                            <div
-                              className={`rounded-xl border-2 p-3.5 sm:p-4 space-y-3 ${
-                                isAssignedActive
-                                  ? 'border-emerald-300 bg-emerald-50/50'
-                                  : 'border-zinc-200 bg-zinc-50/70'
-                              }`}
-                            >
-                              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                                <div className="flex items-center gap-3">
-                                  <CourierAvatar
-                                    name={order.assignedCourierName}
-                                    avatarUrl={order.assignedCourierAvatarUrl}
-                                    size="lg"
-                                  />
-                                  <div className="space-y-1">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="inline-flex items-center gap-1 rounded bg-emerald-700 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
-                                        <ShieldCheck
-                                          className="h-3 w-3"
-                                          aria-hidden="true"
-                                        />
-                                        <span>Entregador Identificado</span>
-                                      </span>
-                                      <RatingBadge
-                                        avg={order.assignedCourierRatingAvg}
-                                        count={order.assignedCourierRatingCount}
-                                        compact
-                                      />
-                                      <PropulsionTag
-                                        propulsion={order.assignedCourierPropulsion}
-                                        vehicleType={order.assignedCourierVehicleType}
-                                      />
-                                    </div>
-                                    <p className="font-display text-sm sm:text-base font-bold text-zinc-900">
-                                      {order.assignedCourierName}
-                                    </p>
-                                    <p className="text-xs text-zinc-600">
-                                      {order.assignedCourierVehicleType || 'Veículo'}
-                                      {vehicleModelAndColor
-                                        ? ` · ${vehicleModelAndColor}`
-                                        : ''}
-                                    </p>
-                                  </div>
-                                </div>
-
-                                <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-                                  {isBikeCourier ? (
-                                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-800 shadow-2xs">
-                                      <Bike
-                                        className="h-4 w-4 text-emerald-600"
-                                        aria-hidden="true"
-                                      />
-                                      <span>Entrega de Bicicleta</span>
-                                    </span>
-                                  ) : (
-                                    <VehiclePlateBadge
-                                      plate={order.assignedCourierPlate}
-                                    />
-                                  )}
-                                </div>
-                              </div>
-
-                              {order.status === 'Em Rota' && (
-                                <p className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-950">
-                                  <ShieldCheck
-                                    className="h-4 w-4 text-amber-700 shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                  <span>
-                                    Confira a foto, a{' '}
-                                    {isBikeCourier ? 'bicicleta' : 'placa'} e o código{' '}
-                                    <strong className="font-mono">{order.code}</strong>{' '}
-                                    antes de entregar o pacote.
-                                  </span>
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                      {/* Código Único de Retirada & Rastreamento / WhatsApp */}
-                      {isInProgress && (
-                        <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3.5 space-y-2.5">
-                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                            <div className="flex flex-wrap items-center gap-2.5">
-                              <span className="inline-flex items-center gap-1 rounded-md bg-zinc-950 px-2.5 py-1 font-mono text-sm font-black tracking-wider text-white">
-                                <Hash className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                                <span>{order.code.replace(/^#/, '')}</span>
-                              </span>
-                              <span className="text-xs font-semibold text-zinc-900">
-                                Código de Retirada
-                              </span>
-                            </div>
-
-                            {(() => {
-                              const nextStop =
-                                order.stops.find((s) => !s.delivered) ||
-                                order.stops[0];
-                              const recipientPhone =
-                                (nextStop &&
-                                  extractBrPhoneDigits(nextStop.recipientNote)) ||
-                                (nextStop &&
-                                  extractBrPhoneDigits(
-                                    nextStop.expectedRecipient
-                                  )) ||
-                                undefined;
-                              const shareWhatsAppUrl = buildWhatsAppUrl({
-                                phone: recipientPhone,
-                                message: buildMerchantShareWhatsAppMessage({
-                                  orderCode: order.code,
-                                  statusLabel: order.status,
-                                  activeNotice: order.courierQuickNotice,
-                                  courierName: order.assignedCourierName,
-                                  vehicleSummary: formatVehicleModelAndColor(
-                                    order.assignedCourierVehicleModel,
-                                    order.assignedCourierVehicleColor
-                                  ),
-                                  plate:
-                                    order.assignedCourierVehicleType === 'Bike'
-                                      ? undefined
-                                      : order.assignedCourierPlate,
-                                  trackingUrl: orderTrackingUrl,
-                                }),
-                              });
-                              return (
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <a
-                                    href={shareWhatsAppUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1.5 rounded-lg bg-green-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-green-700 whitespace-nowrap"
-                                  >
-                                    <MessageCircle
-                                      className="h-3.5 w-3.5"
-                                      aria-hidden="true"
-                                    />
-                                    <span>WhatsApp ({order.code})</span>
-                                  </a>
-                                  <a
-                                    href={orderTrackingUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 whitespace-nowrap"
-                                  >
-                                    <ExternalLink
-                                      className="h-3.5 w-3.5 text-emerald-600"
-                                      aria-hidden="true"
-                                    />
-                                    <span>Rastreio</span>
-                                  </a>
-                                </div>
-                              );
-                            })()}
-                          </div>
-
-                          {order.type === 'rota' && order.stops.length > 0 && (
-                            <div className="flex flex-wrap items-center gap-1.5 border-t border-amber-200/80 pt-2 text-[11px]">
-                              <span className="font-semibold text-amber-950 mr-1">
-                                Pacotes:
-                              </span>
-                              {order.stops.map((stop) => (
-                                <span
-                                  key={stop.id}
-                                  className="inline-flex items-center gap-1 rounded border border-amber-300 bg-white px-2 py-0.5 text-zinc-800"
-                                >
-                                  <span>#{stop.sequence}:</span>
-                                  <strong className="font-mono text-zinc-950">
-                                    {stop.pickupCode || formatPickupCode(stop.id)}
-                                  </strong>
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
-                          {order.courierNoticeHistory &&
-                            order.courierNoticeHistory.length > 0 && (
-                              <div className="flex flex-wrap gap-1.5 border-t border-amber-200/80 pt-2">
-                                {order.courierNoticeHistory.map((evt, idx) => (
-                                  <span
-                                    key={`${evt.type}-${evt.updatedAt}-${idx}`}
-                                    className="inline-flex items-center gap-1 rounded-md border border-black/10 bg-white/90 px-2 py-0.5 text-[10px] font-semibold text-zinc-800"
-                                  >
-                                    <Clock
-                                      className="h-3 w-3 shrink-0"
-                                      aria-hidden="true"
-                                    />
-                                    <span>
-                                      {QUICK_NOTICE_META[evt.type].courierButtonLabel}
-                                    </span>
-                                    <span className="font-mono text-zinc-500">
-                                      {formatDateTimeBR(evt.updatedAt)}
-                                    </span>
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                        </div>
-                      )}
-
-                      {/* Financial Pix Card when order is accepted */}
-                      {order.status !== 'Aguardando' &&
-                        (() => {
-                          const hasOrderDiscount = hasCleanMobilityDiscount(
-                            order.assignedCourierPropulsion,
-                            order.assignedCourierVehicleType
-                          );
-                          const appliedFee =
-                            order.appliedPlatformFee ??
-                            (hasOrderDiscount
-                              ? Number((order.standardPlatformFee * 0.5).toFixed(2))
-                              : order.standardPlatformFee);
-                          const netCourierValue =
-                            order.netCourierPayout ??
-                            Number((order.grossTotal - appliedFee).toFixed(2));
-                          const isPlatformPix =
-                            order.paymentMethod === 'pix_plataforma';
-                          const settlementPixKey = isPlatformPix
-                            ? platformPixKey
-                            : order.assignedCourierPixKey;
-                          const settlementAmount = isPlatformPix
-                            ? order.grossTotal
-                            : netCourierValue;
-                          const settlementRecipient = isPlatformPix
-                            ? 'RotaJusta Porto Alegre'
-                            : order.assignedCourierName || 'Entregador';
-                          const isQrVisible =
-                            openPixQrOrderIds[order.id] ?? isPaymentPending;
-
-                          return (
-                            <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
-                              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-b border-emerald-200/60 pb-2.5">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <QrCode
-                                    className="h-4 w-4 text-emerald-700 shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="text-xs font-semibold text-zinc-900">
-                                    Pagamento Pix ({order.code}) ·{' '}
-                                    {formatPaymentMethodLabel(order.paymentMethod)}
-                                  </span>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setOpenPixQrOrderIds((prev) => ({
-                                        ...prev,
-                                        [order.id]: !isQrVisible,
-                                      }))
-                                    }
-                                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50 whitespace-nowrap"
-                                  >
-                                    <QrCode
-                                      className="h-3.5 w-3.5"
-                                      aria-hidden="true"
-                                    />
-                                    <span>
-                                      {isQrVisible
-                                        ? 'Ocultar QR Code Pix'
-                                        : 'Pagar via QR Code Pix'}
-                                    </span>
-                                  </button>
-                                  <PaymentStatusBadge
-                                    status={order.paymentStatus}
-                                    compact
-                                  />
-                                </div>
-                              </div>
-
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                                <div>
-                                  <span className="text-zinc-500 block">
-                                    Valor Total
-                                  </span>
-                                  <strong className="font-mono text-sm font-bold text-zinc-900 tabular-nums">
-                                    {formatBRL(order.grossTotal)}
-                                  </strong>
-                                </div>
-                                <div>
-                                  <span className="text-zinc-500 block">
-                                    Ganho Líquido do Entregador
-                                  </span>
-                                  <strong className="font-mono text-sm font-bold text-emerald-700 tabular-nums">
-                                    {formatBRL(netCourierValue)}
-                                  </strong>
-                                </div>
-                                <div>
-                                  <span className="text-zinc-500 block">
-                                    {hasOrderDiscount
-                                      ? 'Taxa Operacional (-50% Bike/EV)'
-                                      : 'Taxa Operacional Inicial'}
-                                  </span>
-                                  <div className="flex flex-wrap items-baseline gap-1.5">
-                                    {hasOrderDiscount && (
-                                      <span className="font-mono text-xs text-zinc-400 line-through tabular-nums">
-                                        {formatBRL(order.standardPlatformFee)}
-                                      </span>
-                                    )}
-                                    <strong className="font-mono text-sm font-semibold text-zinc-900 tabular-nums">
-                                      {formatBRL(appliedFee)}
-                                    </strong>
-                                  </div>
-                                </div>
-                              </div>
-
-                              {isQrVisible && (
-                                <PixQrCodeSettlement
-                                  orderCode={order.code}
-                                  amount={settlementAmount}
-                                  recipientName={settlementRecipient}
-                                  pixKey={settlementPixKey}
-                                  paymentStatus={order.paymentStatus}
-                                  viewerRole="merchant"
-                                  isConfirming={confirmingPayOrderId === order.id}
-                                  onConfirmAction={() =>
-                                    handleConfirmPixClick(order.id)
-                                  }
-                                  confirmButtonLabel="Confirmar Pagamento Enviado"
-                                />
-                              )}
-
-                              {!isPlatformPix ? (
-                                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 text-xs">
-                                  <div className="space-y-0.5">
-                                    <p className="text-zinc-600">
-                                      Chave Pix:{' '}
-                                      {order.assignedCourierPixKey ? (
-                                        <code className="font-mono font-semibold text-zinc-900">
-                                          {order.assignedCourierPixKey}
-                                        </code>
-                                      ) : (
-                                        <span className="text-amber-700 font-medium">
-                                          Chave Pix ainda não cadastrada pelo
-                                          entregador
-                                        </span>
-                                      )}
-                                    </p>
-                                  </div>
-
-                                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                    {order.assignedCourierPixKey && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleCopyPixKey(
-                                            order.id,
-                                            order.assignedCourierPixKey!
-                                          )
-                                        }
-                                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 whitespace-nowrap"
-                                      >
-                                        {copiedOrderId === order.id ? (
-                                          <>
-                                            <Check
-                                              className="h-3.5 w-3.5 text-emerald-600"
-                                              aria-hidden="true"
-                                            />
-                                            <span>Chave Copiada</span>
-                                          </>
-                                        ) : (
-                                          <>
-                                            <Copy
-                                              className="h-3.5 w-3.5"
-                                              aria-hidden="true"
-                                            />
-                                            <span>Copiar Chave Pix</span>
-                                          </>
-                                        )}
-                                      </button>
-                                    )}
-
-                                    {isPaymentPending && (
-                                      <button
-                                        type="button"
-                                        disabled={confirmingPayOrderId === order.id}
-                                        onClick={() =>
-                                          void handleConfirmPixClick(order.id)
-                                        }
-                                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
-                                      >
-                                        <CheckCircle2
-                                          className="h-3.5 w-3.5"
-                                          aria-hidden="true"
-                                        />
-                                        <span>
-                                          {confirmingPayOrderId === order.id
-                                            ? 'Confirmando...'
-                                            : 'Confirmar Pix Realizado'}
-                                        </span>
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              ) : (
-                                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between rounded-lg border border-zinc-200 bg-white px-3.5 py-2.5 text-xs">
-                                  <div className="space-y-0.5">
-                                    <p className="text-zinc-600">
-                                      Chave Pix Oficial{' '}
-                                      <strong className="text-zinc-900">
-                                        RotaJusta
-                                      </strong>
-                                      :{' '}
-                                      {platformPixKey ? (
-                                        <code className="font-mono font-semibold text-zinc-900">
-                                          {platformPixKey}
-                                        </code>
-                                      ) : (
-                                        <span className="text-amber-700 font-medium">
-                                          Não configurada no Admin
-                                        </span>
-                                      )}
-                                    </p>
-                                  </div>
-
-                                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                    {platformPixKey && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          void handleCopyPixKey(
-                                            order.id,
-                                            platformPixKey
-                                          )
-                                        }
-                                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 whitespace-nowrap"
-                                      >
-                                        {copiedOrderId === order.id ? (
-                                          <>
-                                            <Check
-                                              className="h-3.5 w-3.5 text-emerald-600"
-                                              aria-hidden="true"
-                                            />
-                                            <span>Chave Copiada</span>
-                                          </>
-                                        ) : (
-                                          <>
-                                            <Copy
-                                              className="h-3.5 w-3.5"
-                                              aria-hidden="true"
-                                            />
-                                            <span>Copiar Chave Pix</span>
-                                          </>
-                                        )}
-                                      </button>
-                                    )}
-
-                                    {isPaymentPending && (
-                                      <button
-                                        type="button"
-                                        disabled={confirmingPayOrderId === order.id}
-                                        onClick={() =>
-                                          void handleConfirmPixClick(order.id)
-                                        }
-                                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
-                                      >
-                                        <CheckCircle2
-                                          className="h-3.5 w-3.5"
-                                          aria-hidden="true"
-                                        />
-                                        <span>
-                                          {confirmingPayOrderId === order.id
-                                            ? 'Confirmando...'
-                                            : 'Confirmar Pagamento'}
-                                        </span>
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                      {/* Map & Stops */}
-                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
-                        <div className="lg:col-span-6">
-                          <PortoAlegreMap
-                            pickup={{
-                              label: order.merchantName,
-                              address: order.pickupAddress,
-                              neighborhood: order.pickupNeighborhood,
-                              lat: order.pickupLat,
-                              lng: order.pickupLng,
-                            }}
-                            stops={order.stops}
-                            orderCode={order.code}
-                            heightClass="h-[270px]"
-                            title={`Mapa ${order.code}`}
-                          />
-                        </div>
-
-                        <div className="lg:col-span-6 space-y-2.5">
-                          {order.stops.map((stop) => (
-                            <div
-                              key={stop.id}
-                              className={`flex items-start justify-between gap-3 rounded-lg border px-3 py-2.5 text-xs ${
-                                stop.delivered
-                                  ? 'border-emerald-200 bg-emerald-50/40'
-                                  : 'border-zinc-200 bg-zinc-50'
-                              }`}
-                            >
-                              <div className="space-y-1 flex-1 min-w-0">
-                                <p className="font-medium text-zinc-900">
-                                  <span className="font-mono text-zinc-500 mr-1.5">
-                                    #{stop.sequence}
-                                  </span>
-                                  {order.type === 'rota' && (
-                                    <span className="mr-1.5 rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[11px] font-bold text-zinc-900">
-                                      {stop.pickupCode || formatPickupCode(stop.id)}
-                                    </span>
-                                  )}
-                                  {stop.address}
-                                </p>
-                                <p className="text-zinc-500">
-                                  Bairro {stop.neighborhood}
-                                  {stop.expectedRecipient
-                                    ? ` · Recebedor: ${stop.expectedRecipient}`
-                                    : ''}
-                                  {stop.recipientNote ? ` · ${stop.recipientNote}` : ''}
-                                </p>
-                                {stop.delivered && stop.receiverName && (
-                                  <p className="text-emerald-700 font-semibold">
-                                    Entregue para {stop.receiverName}
-                                    {stop.deliveredAt
-                                      ? ` (${formatDateTimeBR(stop.deliveredAt)})`
-                                      : ''}
-                                  </p>
-                                )}
-
-                                {stop.proofPhotoDataUrl && (
-                                  <div className="pt-1.5 flex items-center gap-2.5">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setPhotoModal({
-                                          src: stop.proofPhotoDataUrl!,
-                                          caption: `${order.code} · Parada #${stop.sequence} — Recebido por ${stop.receiverName || 'Destinatário'}`,
-                                        })
-                                      }
-                                      className="group relative overflow-hidden rounded-md border border-zinc-300 bg-white focus-visible:outline-2 focus-visible:outline-emerald-600"
-                                    >
-                                      <img
-                                        src={stop.proofPhotoDataUrl}
-                                        alt={`Comprovante visual da parada ${stop.sequence}`}
-                                        className="h-14 w-20 object-cover transition-transform group-hover:scale-105"
-                                      />
-                                    </button>
-                                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-600">
-                                      <Camera className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                                      <span>Comprovante anexado (clique p/ ampliar)</span>
-                                    </span>
-                                  </div>
-                                )}
-                              </div>
-
-                              {stop.delivered ? (
-                                <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold shrink-0">
-                                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                  <span>Entregue</span>
-                                </span>
-                              ) : (
-                                <span className="text-amber-700 font-medium shrink-0">
-                                  Pendente
-                                </span>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Mutual Rating Box after Delivery Completed */}
-                  {order.status === 'Entregue' && (
-                    <div className="mt-3">
-                      <OrderRatingBox
-                        buttonLabel="Avaliar Entregador"
-                        targetName={order.assignedCourierName || 'Entregador'}
-                        commentPlaceholder="Comentário opcional: pontualidade, educação e cuidado com a carga..."
-                        existingRating={ratings.find(
-                          (r) =>
-                            r.deliveryId === order.id &&
-                            r.fromProfileId === evaluatorId
-                        )}
-                        canRate={Boolean(
-                          evaluatorId && order.assignedCourierId
-                        )}
-                        unavailableNote="Avaliação disponível quando condutor e solicitante estiverem vinculados."
-                        onSubmit={async (stars, comment) => {
-                          if (!evaluatorId || !order.assignedCourierId) return;
-                          await onSubmitRating({
-                            deliveryId: order.id,
-                            fromProfileId: evaluatorId,
-                            toProfileId: order.assignedCourierId,
-                            stars,
-                            comment,
-                          });
-                        }}
-                      />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
       </section>
 
       {/* Photo Proof Lightbox Modal */}

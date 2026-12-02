@@ -355,12 +355,19 @@ export function CourierBoard({
 
   const myActiveOrders = useMemo(() => {
     if (!activeCourier) return [];
-    return orders.filter(
-      (o) =>
-        isOrderAssignedActive(o.status) &&
-        o.assignedCourierId === activeCourier.id
-    );
+    return orders.filter((o) => {
+      if (!o.assignedCourierId || o.assignedCourierId !== activeCourier.id) {
+        return false;
+      }
+      if (!isOrderAssignedActive(o.status)) return false;
+      const allStopsDone =
+        o.stops.length > 0 && o.stops.every((s) => s.delivered);
+      if (allStopsDone && o.status === 'Entregue') return false;
+      return true;
+    });
   }, [orders, activeCourier]);
+
+  const hasActiveDelivery = myActiveOrders.length > 0;
 
   const settlementModalOrder = useMemo(() => {
     if (!settlementModalOrderId) return null;
@@ -645,9 +652,11 @@ export function CourierBoard({
     activeCourier.propulsion,
     activeCourier.vehicleType
   );
-  const offersBadgeCount =
-    myActiveOrders.length +
-    (activeCourier.isOnline ? compatibleAvailableOrders.length : 0);
+  const offersBadgeCount = hasActiveDelivery
+    ? myActiveOrders.length
+    : activeCourier.isOnline
+    ? compatibleAvailableOrders.length
+    : 0;
 
   return (
     <div className="mx-auto max-w-5xl space-y-5 pb-24 md:pb-6">
@@ -819,7 +828,7 @@ export function CourierBoard({
               >
                 <span>Em curso</span>
                 <span className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[11px] font-bold text-emerald-800 tabular-nums">
-                  {offersBadgeCount}
+                  {myActiveOrders.length}
                 </span>
               </button>
               <button
@@ -913,10 +922,10 @@ export function CourierBoard({
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <h2 className="font-display text-lg sm:text-xl font-bold text-zinc-900">
-                        Em Curso ({myActiveOrders.length})
+                        Entrega em Curso ({myActiveOrders.length})
                       </h2>
                       <p className="text-xs text-zinc-500">
-                        Confirme a coleta no balcão e registre a entrega com foto no destino.
+                        Modo foco ativo: novas ofertas ficam ocultas até você concluir a entrega atual.
                       </p>
                     </div>
                   </div>
@@ -1598,8 +1607,9 @@ export function CourierBoard({
                 </section>
               )}
 
-          {/* Available Compatible Offers List (STRICTLY HIDDEN WHEN OFFLINE) */}
-          {!activeCourier.isOnline ? (
+          {/* Available Compatible Offers List (STRICTLY HIDDEN WHEN OFFLINE OR DURING ACTIVE DELIVERY) */}
+          {!hasActiveDelivery &&
+            (!activeCourier.isOnline ? (
             <section className="rounded-2xl border-2 border-dashed border-zinc-300 bg-white p-8 sm:p-10 text-center space-y-4">
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-red-50 text-red-600">
                 <BellOff className="h-6 w-6" aria-hidden="true" />
@@ -1960,7 +1970,7 @@ export function CourierBoard({
                 </div>
               )}
             </section>
-          )}
+          ))}
             </>
           )}
         </div>

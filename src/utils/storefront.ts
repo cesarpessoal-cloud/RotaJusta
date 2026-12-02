@@ -205,7 +205,11 @@ export function decodeStorefrontMetaFromCompanyName(
   cleanLegalName?: string;
   storefront?: MerchantStorefrontConfig;
 } {
-  if (!raw || raw.startsWith('__RJ_ID__:')) {
+  if (
+    !raw ||
+    raw.startsWith('__RJ_ID__:') ||
+    raw.startsWith('__RJ_ADDR__:')
+  ) {
     return { cleanLegalName: undefined, storefront: undefined };
   }
 

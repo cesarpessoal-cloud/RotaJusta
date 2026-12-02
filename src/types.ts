@@ -169,6 +169,7 @@ export interface StorefrontOrderSummary {
   productsSubtotal: number;
   freightTotal: number;
   grandTotal: number;
+  customerId?: string;
   customerName: string;
   customerPhone?: string;
 }
