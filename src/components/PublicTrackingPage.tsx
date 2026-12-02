@@ -27,7 +27,7 @@ import {
   fetchPublicOrderTrackingByCode,
   fetchPublicProfilesDirectory,
 } from '../lib/supabaseService';
-import { CourierQuickNotice, Order, Profile } from '../types';
+import { CourierQuickNotice, Order, OrderStatus, Profile } from '../types';
 import { formatVehicleModelAndColor } from '../utils/courierIdentity';
 import { formatPickupCode } from '../utils/pickupCode';
 import { formatBRL, formatDateTimeBR } from '../utils/pricing';
@@ -307,12 +307,33 @@ export function PublicTrackingPage({
     }
   };
 
+  const allStopsDelivered =
+    Boolean(order) &&
+    (order?.stops.length ?? 0) > 0 &&
+    Boolean(order?.stops.every((s) => s.delivered));
+  const isOrderDelivered =
+    Boolean(order) &&
+    (order?.status === 'Entregue' ||
+      (order?.status !== 'Cancelado' && allStopsDelivered));
+  const effectiveDisplayStatus: OrderStatus = order
+    ? isOrderDelivered
+      ? 'Entregue'
+      : order.status
+    : 'Aguardando';
+  const latestStopDeliveredAt = order?.stops
+    .map((s) => s.deliveredAt)
+    .filter((dt): dt is string => Boolean(dt))
+    .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0];
+  const deliveredTimestamp = order
+    ? order.completedAt || latestStopDeliveredAt || order.createdAt
+    : '';
+
   const whatsappShareHref = order
     ? buildWhatsAppUrl({
         phone: order.merchantPhone,
         message: buildMerchantShareWhatsAppMessage({
           orderCode: order.code,
-          statusLabel: getOrderStatusLabel(order.status),
+          statusLabel: getOrderStatusLabel(effectiveDisplayStatus),
           activeNotice: order.courierQuickNotice,
           courierName: order.assignedCourierName,
           vehicleSummary: formatVehicleModelAndColor(
@@ -534,9 +555,9 @@ export function PublicTrackingPage({
                       <span>{order.code.replace(/^#/, '')}</span>
                     </span>
                     <OrderStatusBadge
-                      status={order.status}
+                      status={effectiveDisplayStatus}
                       timestamp={
-                        order.status === 'Coletado / Retirado'
+                        effectiveDisplayStatus === 'Coletado / Retirado'
                           ? order.collectedAt
                           : undefined
                       }
@@ -592,7 +613,7 @@ export function PublicTrackingPage({
                   <span className="inline-flex items-center gap-2 font-semibold text-emerald-800">
                     <span
                       className={`h-2 w-2 rounded-full ${
-                        isOrderFinished(order.status)
+                        isOrderFinished(effectiveDisplayStatus)
                           ? 'bg-zinc-400'
                           : isRefreshing
                           ? 'bg-emerald-500 animate-ping'
@@ -601,8 +622,10 @@ export function PublicTrackingPage({
                       aria-hidden="true"
                     />
                     <span>
-                      {isOrderFinished(order.status)
-                        ? `Pedido finalizado (${getOrderStatusLabel(order.status)})`
+                      {isOrderFinished(effectiveDisplayStatus)
+                        ? `Pedido finalizado (${getOrderStatusLabel(
+                            effectiveDisplayStatus
+                          )})`
                         : 'Atualização automática em tempo real ativa (a cada 5s)'}
                     </span>
                   </span>
@@ -618,7 +641,7 @@ export function PublicTrackingPage({
                   )}
                 </div>
 
-                {order.status !== 'Cancelado' && (() => {
+                {effectiveDisplayStatus !== 'Cancelado' && (() => {
                   const steps = [
                     { key: 'Aguardando', label: 'Aguardando' },
                     { key: 'Em Rota', label: 'Em Rota' },
@@ -628,10 +651,12 @@ export function PublicTrackingPage({
                     },
                     { key: 'Entregue', label: 'Entregue' },
                   ] as const;
-                  const currentIdx = Math.max(
-                    0,
-                    steps.findIndex((s) => s.key === order.status)
-                  );
+                  const currentIdx = isOrderDelivered
+                    ? 3
+                    : Math.max(
+                        0,
+                        steps.findIndex((s) => s.key === effectiveDisplayStatus)
+                      );
 
                   return (
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -699,7 +724,8 @@ export function PublicTrackingPage({
               )}
 
               {/* Active Real-Time Status Notice */}
-              {isOrderAssignedActive(order.status) &&
+              {!isOrderDelivered &&
+                isOrderAssignedActive(effectiveDisplayStatus) &&
                 order.courierQuickNotice &&
                 activeNoticeMeta && (
                 <div
@@ -734,7 +760,8 @@ export function PublicTrackingPage({
               )}
 
               {/* Courier Security Identification Card */}
-              {order.status !== 'Aguardando' && order.assignedCourierName && (
+              {effectiveDisplayStatus !== 'Aguardando' &&
+                order.assignedCourierName && (
                 <div className="rounded-xl border-2 border-emerald-200 bg-emerald-50/40 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-3">
                     <CourierAvatar
@@ -894,19 +921,17 @@ export function PublicTrackingPage({
                         </div>
                       ))}
 
-                      {order.status === 'Entregue' && (
-                        <div className="flex items-start justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-2 text-emerald-900 font-semibold">
+                      {isOrderDelivered && (
+                        <div className="flex items-start justify-between gap-2 rounded-lg border border-emerald-400 bg-emerald-50 px-2.5 py-2 text-emerald-950 font-semibold">
                           <span className="inline-flex items-center gap-1.5">
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
-                            <span>Entrega concluída</span>
+                            <CheckCircle2
+                              className="h-3.5 w-3.5 text-emerald-600 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>Pedido entregue com sucesso!</span>
                           </span>
-                          <span className="font-mono text-[11px]">
-                            {formatDateTimeBR(
-                              order.completedAt ||
-                                order.stops.find((s) => s.deliveredAt)
-                                  ?.deliveredAt ||
-                                order.createdAt
-                            )}
+                          <span className="font-mono text-[11px] font-bold text-emerald-800 shrink-0 tabular-nums">
+                            {formatDateTimeBR(deliveredTimestamp)}
                           </span>
                         </div>
                       )}

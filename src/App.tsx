@@ -1764,7 +1764,7 @@ export default function App() {
       profiles.find((p) => p.id === targetOrder.assignedCourierId);
 
     try {
-      const { updatedOrder } = await confirmDeliveryStopInSupabase({
+      const { updatedOrder, autoCompleted } = await confirmDeliveryStopInSupabase({
         order: targetOrder,
         stopId,
         receiverName,
@@ -1777,12 +1777,13 @@ export default function App() {
       );
 
       const allStopsDone =
-        updatedOrder.stops.length > 0 &&
-        updatedOrder.stops.every((s) => s.delivered);
+        autoCompleted ||
+        (updatedOrder.stops.length > 0 &&
+          updatedOrder.stops.every((s) => s.delivered));
 
       if (allStopsDone) {
         showToast(
-          `Todas as paradas de ${updatedOrder.code} confirmadas! Solicite o código de 4 dígitos ao cliente e clique em "Finalizar Entrega".`
+          `Entrega ${updatedOrder.code} concluída! Pedido atualizado para Entregue e split liberado no Supabase.`
         );
       } else {
         showToast(`Parada confirmada no Supabase para ${receiverName}.`);
