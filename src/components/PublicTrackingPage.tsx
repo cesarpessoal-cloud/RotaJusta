@@ -735,7 +735,7 @@ export function PublicTrackingPage({
                       )}
 
                       <div
-                        className={`rounded-xl border-2 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${
+                        className={`print:hidden rounded-xl border-2 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${
                           isAwaitingStorefrontPix
                             ? 'border-amber-300 bg-amber-50/60'
                             : 'border-emerald-400 bg-emerald-50'

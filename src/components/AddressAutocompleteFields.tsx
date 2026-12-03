@@ -9,6 +9,7 @@ import {
   onlyCepDigits,
   PhotonSuggestion,
   searchNominatimAddresses,
+  splitCityUf,
   StructuredAddressValue,
 } from '../utils/addressLookup';
 
@@ -21,6 +22,8 @@ interface AddressAutocompleteFieldsProps {
     meta?: { fromLookup?: boolean }
   ) => void;
   compact?: boolean;
+  requiredFields?: boolean;
+  separateCityAndUf?: boolean;
   streetPlaceholder?: string;
   complementPlaceholder?: string;
 }
@@ -31,6 +34,8 @@ export function AddressAutocompleteFields({
   value,
   onChange,
   compact = false,
+  requiredFields = false,
+  separateCityAndUf = false,
   streetPlaceholder = 'Ex: Rua dos Andradas',
   complementPlaceholder = 'Ex: Apto 302 / Fundos',
 }: AddressAutocompleteFieldsProps) {
@@ -296,7 +301,7 @@ export function AddressAutocompleteFields({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
         <div className="sm:col-span-4">
           <label htmlFor={`${idPrefix}-cep`} className={labelClass}>
-            CEP (busca automática)
+            CEP (ViaCEP automático){requiredFields ? ' *' : ''}
           </label>
           <div className="relative">
             <input
@@ -305,6 +310,7 @@ export function AddressAutocompleteFields({
               inputMode="numeric"
               autoComplete="postal-code"
               maxLength={9}
+              required={requiredFields}
               value={value.cep}
               onChange={(e) => handleCepChange(e.target.value)}
               placeholder="90010-000"
@@ -333,13 +339,14 @@ export function AddressAutocompleteFields({
 
         <div className="sm:col-span-8 relative" ref={dropdownWrapperRef}>
           <label htmlFor={`${idPrefix}-street`} className={labelClass}>
-            Rua / Avenida (ou busque pelo nome)
+            Rua / Logradouro{requiredFields ? ' *' : ' (ou busque pelo nome)'}
           </label>
           <div className="relative">
             <input
               id={`${idPrefix}-street`}
               type="text"
               autoComplete="off"
+              required={requiredFields}
               value={value.street}
               onFocus={() => {
                 setStreetFocused(true);
@@ -414,15 +421,16 @@ export function AddressAutocompleteFields({
 
       {/* Linha 2: Número + Complemento + Bairro + Cidade/UF */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-        <div className="sm:col-span-3">
+        <div className={separateCityAndUf ? 'sm:col-span-3' : 'sm:col-span-3'}>
           <label htmlFor={`${idPrefix}-number`} className={labelClass}>
-            Número
+            Número{requiredFields ? ' *' : ''}
           </label>
           <input
             ref={numberInputRef}
             id={`${idPrefix}-number`}
             type="text"
             inputMode="text"
+            required={requiredFields}
             value={value.number}
             onChange={(e) =>
               onChange({
@@ -440,7 +448,7 @@ export function AddressAutocompleteFields({
           />
         </div>
 
-        <div className="sm:col-span-3">
+        <div className={separateCityAndUf ? 'sm:col-span-4' : 'sm:col-span-3'}>
           <label htmlFor={`${idPrefix}-complement`} className={labelClass}>
             Complemento
           </label>
@@ -459,14 +467,15 @@ export function AddressAutocompleteFields({
           />
         </div>
 
-        <div className="sm:col-span-3">
+        <div className={separateCityAndUf ? 'sm:col-span-5' : 'sm:col-span-3'}>
           <label htmlFor={`${idPrefix}-neighborhood`} className={labelClass}>
-            Bairro
+            Bairro{requiredFields ? ' *' : ''}
           </label>
           <input
             id={`${idPrefix}-neighborhood`}
             type="text"
             list={datalistId}
+            required={requiredFields}
             value={value.neighborhood}
             onChange={(e) =>
               onChange({
@@ -484,24 +493,82 @@ export function AddressAutocompleteFields({
           </datalist>
         </div>
 
-        <div className="sm:col-span-3">
-          <label htmlFor={`${idPrefix}-city`} className={labelClass}>
-            Cidade / UF
-          </label>
-          <input
-            id={`${idPrefix}-city`}
-            type="text"
-            value={value.cityUf}
-            onChange={(e) =>
-              onChange({
-                ...value,
-                cityUf: e.target.value,
-              })
-            }
-            placeholder="Porto Alegre / RS"
-            className={inputClass}
-          />
-        </div>
+        {separateCityAndUf ? (
+          (() => {
+            const parsedCityUf = splitCityUf(value.cityUf);
+            return (
+              <>
+                <div className="sm:col-span-9">
+                  <label htmlFor={`${idPrefix}-city`} className={labelClass}>
+                    Cidade{requiredFields ? ' *' : ''}
+                  </label>
+                  <input
+                    id={`${idPrefix}-city`}
+                    type="text"
+                    required={requiredFields}
+                    value={parsedCityUf.city}
+                    onChange={(e) =>
+                      onChange({
+                        ...value,
+                        cityUf: parsedCityUf.uf
+                          ? `${e.target.value} / ${parsedCityUf.uf}`
+                          : e.target.value,
+                      })
+                    }
+                    placeholder="Porto Alegre"
+                    className={inputClass}
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <label htmlFor={`${idPrefix}-uf`} className={labelClass}>
+                    UF{requiredFields ? ' *' : ''}
+                  </label>
+                  <input
+                    id={`${idPrefix}-uf`}
+                    type="text"
+                    maxLength={2}
+                    required={requiredFields}
+                    value={parsedCityUf.uf}
+                    onChange={(e) => {
+                      const cleanUf = e.target.value
+                        .replace(/[^a-zA-Z]/g, '')
+                        .toUpperCase()
+                        .slice(0, 2);
+                      onChange({
+                        ...value,
+                        cityUf: cleanUf
+                          ? `${parsedCityUf.city} / ${cleanUf}`
+                          : parsedCityUf.city,
+                      });
+                    }}
+                    placeholder="RS"
+                    className={`${inputClass} uppercase font-mono text-center`}
+                  />
+                </div>
+              </>
+            );
+          })()
+        ) : (
+          <div className="sm:col-span-3">
+            <label htmlFor={`${idPrefix}-city`} className={labelClass}>
+              Cidade / UF{requiredFields ? ' *' : ''}
+            </label>
+            <input
+              id={`${idPrefix}-city`}
+              type="text"
+              required={requiredFields}
+              value={value.cityUf}
+              onChange={(e) =>
+                onChange({
+                  ...value,
+                  cityUf: e.target.value,
+                })
+              }
+              placeholder="Porto Alegre / RS"
+              className={inputClass}
+            />
+          </div>
+        )}
       </div>
     </div>
   );

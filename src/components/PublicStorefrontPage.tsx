@@ -41,11 +41,13 @@ import {
   VehicleType,
 } from '../types';
 import {
+  buildStructuredAddressFromProfile,
   calculateUrbanDistanceKm,
   formatFullAddressLine,
   geocodePortoAlegreWithNominatim,
-  parseFullAddressLine,
+  splitCityUf,
   StructuredAddressValue,
+  validateRequiredStructuredAddress,
 } from '../utils/addressLookup';
 import { formatCpfMask, isValidCpf, onlyDigits } from '../utils/documentValidation';
 import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
@@ -169,45 +171,11 @@ export function PublicStorefrontPage({
   const [customerAuthError, setCustomerAuthError] = useState('');
   const [deliveryNote, setDeliveryNote] = useState('');
   const paymentMethod: PixPaymentMethod = 'pix_plataforma';
-  const buildAddressFromProfile = useCallback(
-    (profile: Profile): StructuredAddressValue => {
-      const parsed = parseFullAddressLine(
-        profile.address || '',
-        profile.neighborhood && profile.neighborhood !== 'Porto Alegre'
-          ? profile.neighborhood
-          : 'Centro Histórico'
-      );
-      return {
-        ...parsed,
-        cep: profile.cep?.trim() || parsed.cep || '',
-      };
-    },
-    []
-  );
-
   const [isUsingCustomAddress, setIsUsingCustomAddress] = useState(false);
-  const [destAddr, setDestAddr] = useState<StructuredAddressValue>(() => {
-    if (currentUser?.address && currentUser.address.trim()) {
-      const parsed = parseFullAddressLine(
-        currentUser.address,
-        currentUser.neighborhood && currentUser.neighborhood !== 'Porto Alegre'
-          ? currentUser.neighborhood
-          : 'Centro Histórico'
-      );
-      return {
-        ...parsed,
-        cep: currentUser.cep?.trim() || parsed.cep || '',
-      };
-    }
-    return {
-      cep: '',
-      street: '',
-      number: '',
-      complement: '',
-      neighborhood: 'Centro Histórico',
-      cityUf: 'Porto Alegre / RS',
-    };
-  });
+  const lastProfileAddrSigRef = useRef<string>('');
+  const [destAddr, setDestAddr] = useState<StructuredAddressValue>(() =>
+    buildStructuredAddressFromProfile(currentUser)
+  );
 
   const [checkoutError, setCheckoutError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -227,12 +195,30 @@ export function PublicStorefrontPage({
       );
       return digits.length === 11 ? formatCpfMask(digits) : prev;
     });
-    if (!isUsingCustomAddress && currentUser.address && currentUser.address.trim()) {
-      setDestAddr((prev) =>
-        prev.street.trim() ? prev : buildAddressFromProfile(currentUser)
-      );
+    const addrSig = [
+      currentUser.id,
+      currentUser.cep || '',
+      currentUser.address || '',
+      currentUser.street || '',
+      currentUser.addressNumber || '',
+      currentUser.addressComplement || '',
+      currentUser.neighborhood || '',
+      currentUser.city || '',
+      currentUser.uf || '',
+    ].join('|');
+    const hasSavedAddr = Boolean(
+      currentUser.address?.trim() || currentUser.street?.trim()
+    );
+    if (!isUsingCustomAddress && hasSavedAddr) {
+      setDestAddr((prev) => {
+        if (!prev.street.trim() || lastProfileAddrSigRef.current !== addrSig) {
+          lastProfileAddrSigRef.current = addrSig;
+          return buildStructuredAddressFromProfile(currentUser);
+        }
+        return prev;
+      });
     }
-  }, [currentUser, isUsingCustomAddress, buildAddressFromProfile]);
+  }, [currentUser, isUsingCustomAddress]);
 
   // Completed Storefront Order state (Pix QR Code + Tracking)
   const [createdOrder, setCreatedOrder] = useState<Order | null>(null);
@@ -764,9 +750,9 @@ export function PublicStorefrontPage({
       if (docDigits.length === 11) {
         setCustomerCpf(formatCpfMask(docDigits));
       }
-      if (profile.address && profile.address.trim()) {
+      if (profile.address?.trim() || profile.street?.trim()) {
         setIsUsingCustomAddress(false);
-        setDestAddr(buildAddressFromProfile(profile));
+        setDestAddr(buildStructuredAddressFromProfile(profile));
       }
       setLoginPin('');
       onCustomerAuthenticated?.(profile);
@@ -792,17 +778,8 @@ export function PublicStorefrontPage({
       return;
     }
 
-    if (!destAddr.street.trim()) {
-      setCheckoutError(
-        'Informe seu endereço completo de entrega (CEP, rua e número em Porto Alegre).'
-      );
-      return;
-    }
-
-    const formattedDestAddress = formatFullAddressLine(destAddr);
-    const destNb = destAddr.neighborhood.trim() || 'Porto Alegre';
-
     let verifiedCustomer: Profile | null = authCustomer;
+    let effectiveDestAddr: StructuredAddressValue = destAddr;
 
     if (!verifiedCustomer) {
       if (checkoutAuthMode === 'login') {
@@ -826,6 +803,21 @@ export function PublicStorefrontPage({
             verifiedCustomer.phone ? formatPhoneMask(verifiedCustomer.phone) : ''
           );
           setCustomerEmail(verifiedCustomer.email || '');
+          const docDigits = onlyDigits(
+            verifiedCustomer.documentNumber || verifiedCustomer.document || ''
+          );
+          if (docDigits.length === 11) {
+            setCustomerCpf(formatCpfMask(docDigits));
+          }
+          if (
+            !isUsingCustomAddress &&
+            !destAddr.street.trim() &&
+            (verifiedCustomer.address?.trim() || verifiedCustomer.street?.trim())
+          ) {
+            effectiveDestAddr =
+              buildStructuredAddressFromProfile(verifiedCustomer);
+            setDestAddr(effectiveDestAddr);
+          }
           onCustomerAuthenticated?.(verifiedCustomer);
         } catch (err) {
           setCheckoutError(
@@ -833,6 +825,14 @@ export function PublicStorefrontPage({
               ? err.message
               : 'Não foi possível entrar na sua conta.'
           );
+          setIsSubmitting(false);
+          return;
+        }
+
+        const loginAddrErr =
+          validateRequiredStructuredAddress(effectiveDestAddr);
+        if (loginAddrErr) {
+          setCheckoutError(`Endereço de entrega incompleto: ${loginAddrErr}`);
           setIsSubmitting(false);
           return;
         }
@@ -868,6 +868,15 @@ export function PublicStorefrontPage({
           );
           return;
         }
+        const regAddrErr = validateRequiredStructuredAddress(effectiveDestAddr);
+        if (regAddrErr) {
+          setCheckoutError(`Cadastro obrigatório: ${regAddrErr}`);
+          return;
+        }
+
+        const formattedRegAddress = formatFullAddressLine(effectiveDestAddr);
+        const regNb = effectiveDestAddr.neighborhood.trim() || 'Porto Alegre';
+        const regCityUf = splitCityUf(effectiveDestAddr.cityUf);
 
         setIsSubmitting(true);
         try {
@@ -878,9 +887,14 @@ export function PublicStorefrontPage({
               cpf: customerCpf,
               phone: customerPhone,
               email: customerEmail,
-              address: formattedDestAddress,
-              neighborhood: destNb,
-              cep: destAddr.cep,
+              address: formattedRegAddress,
+              neighborhood: regNb,
+              cep: effectiveDestAddr.cep.trim(),
+              street: effectiveDestAddr.street.trim(),
+              addressNumber: effectiveDestAddr.number.trim(),
+              addressComplement: effectiveDestAddr.complement.trim() || undefined,
+              city: regCityUf.city,
+              uf: regCityUf.uf,
               accessPin: customerPin.trim(),
             });
           setAuthCustomer(verifiedCustomer);
@@ -908,8 +922,16 @@ export function PublicStorefrontPage({
         );
         return;
       }
+      const loggedAddrErr =
+        validateRequiredStructuredAddress(effectiveDestAddr);
+      if (loggedAddrErr) {
+        setCheckoutError(`Endereço de entrega obrigatório: ${loggedAddrErr}`);
+        return;
+      }
     }
 
+    const formattedDestAddress = formatFullAddressLine(effectiveDestAddr);
+    const destNb = effectiveDestAddr.neighborhood.trim() || 'Porto Alegre';
     const buyerName = (customerName || verifiedCustomer.name).trim();
     const buyerPhone = (customerPhone || verifiedCustomer.phone).trim();
     const buyerEmail = normalizeEmail(
@@ -919,8 +941,8 @@ export function PublicStorefrontPage({
     setIsSubmitting(true);
     try {
       const destCoords =
-        destAddr.lat !== undefined && destAddr.lng !== undefined
-          ? { lat: destAddr.lat, lng: destAddr.lng }
+        effectiveDestAddr.lat !== undefined && effectiveDestAddr.lng !== undefined
+          ? { lat: effectiveDestAddr.lat, lng: effectiveDestAddr.lng }
           : await geocodePortoAlegreWithNominatim(
               formattedDestAddress,
               destNb,
@@ -963,7 +985,7 @@ export function PublicStorefrontPage({
       const isScheduledWithStore =
         mustOfferScheduledFallback && deliveryArrangement === 'agendada_loja';
       const noteCombined = [
-        destAddr.complement.trim(),
+        effectiveDestAddr.complement.trim(),
         isScheduledWithStore ? 'Entrega agendada / Combinar com a loja' : '',
         deliveryNote.trim(),
       ]
@@ -1360,7 +1382,7 @@ export function PublicStorefrontPage({
 
                   {createdOrder.confirmationCode && (
                     <div
-                      className={`rounded-xl border-2 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${
+                      className={`print:hidden rounded-xl border-2 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between ${
                         isPaymentConfirmed
                           ? 'border-emerald-400 bg-emerald-50'
                           : 'border-amber-300 bg-amber-50/70'
@@ -2053,7 +2075,7 @@ export function PublicStorefrontPage({
                         <span className="font-semibold text-zinc-700">
                           {isUsingCustomAddress
                             ? 'Entregando em outro endereço (apenas para este pedido — seu cadastro não será alterado)'
-                            : authCustomer.address?.trim()
+                            : authCustomer.address?.trim() || authCustomer.street?.trim()
                             ? 'Endereço preenchido automaticamente do seu cadastro'
                             : 'Informe o endereço de entrega para este pedido'}
                         </span>
@@ -2067,22 +2089,24 @@ export function PublicStorefrontPage({
                                 street: '',
                                 number: '',
                                 complement: '',
-                                neighborhood: 'Centro Histórico',
+                                neighborhood: '',
                                 cityUf: 'Porto Alegre / RS',
                               });
                             }}
-                            className="font-bold text-emerald-700 hover:underline whitespace-nowrap"
+                            className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 font-bold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
                           >
                             Entregar em outro endereço
                           </button>
-                        ) : authCustomer.address?.trim() ? (
+                        ) : authCustomer.address?.trim() || authCustomer.street?.trim() ? (
                           <button
                             type="button"
                             onClick={() => {
                               setIsUsingCustomAddress(false);
-                              setDestAddr(buildAddressFromProfile(authCustomer));
+                              setDestAddr(
+                                buildStructuredAddressFromProfile(authCustomer)
+                              );
                             }}
-                            className="font-bold text-emerald-700 hover:underline whitespace-nowrap"
+                            className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 font-bold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
                           >
                             Usar meu endereço cadastrado
                           </button>
@@ -2092,6 +2116,8 @@ export function PublicStorefrontPage({
                     <AddressAutocompleteFields
                       idPrefix="vitrine-dest"
                       sectionLabel="Endereço Completo de Entrega * (digite o CEP para buscar)"
+                      separateCityAndUf
+                      requiredFields
                       value={destAddr}
                       onChange={(next) => setDestAddr(next)}
                       compact

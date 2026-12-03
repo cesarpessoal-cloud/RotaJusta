@@ -163,6 +163,91 @@ export function parseFullAddressLine(
   };
 }
 
+export function splitCityUf(cityUf?: string): { city: string; uf: string } {
+  const raw = (cityUf || '').trim();
+  if (!raw) return { city: 'Porto Alegre', uf: 'RS' };
+  const slashParts = raw.split('/');
+  if (slashParts.length >= 2) {
+    const city = slashParts[0].trim();
+    const uf = slashParts[slashParts.length - 1]
+      .replace(/[^a-zA-Z]/g, '')
+      .slice(0, 2)
+      .toUpperCase();
+    return { city, uf };
+  }
+  const dashMatch = raw.match(/^(.*?)\s*-\s*([a-zA-Z]{2})$/);
+  if (dashMatch) {
+    return {
+      city: dashMatch[1].trim(),
+      uf: dashMatch[2].toUpperCase(),
+    };
+  }
+  return { city: raw, uf: '' };
+}
+
+export function buildStructuredAddressFromProfile(profile?: {
+  cep?: string;
+  address?: string;
+  street?: string;
+  addressNumber?: string;
+  addressComplement?: string;
+  neighborhood?: string;
+  city?: string;
+  uf?: string;
+} | null): StructuredAddressValue {
+  if (!profile) {
+    return {
+      cep: '',
+      street: '',
+      number: '',
+      complement: '',
+      neighborhood: '',
+      cityUf: 'Porto Alegre / RS',
+    };
+  }
+  const fallbackNb =
+    profile.neighborhood && profile.neighborhood !== 'Porto Alegre'
+      ? profile.neighborhood
+      : '';
+  const parsed = parseFullAddressLine(profile.address || '', fallbackNb);
+  const resolvedCity = (profile.city || '').trim() || splitCityUf(parsed.cityUf).city;
+  const resolvedUf = (profile.uf || '').trim().toUpperCase() || splitCityUf(parsed.cityUf).uf;
+
+  return {
+    cep: profile.cep?.trim() || parsed.cep || '',
+    street: profile.street?.trim() || parsed.street || '',
+    number: profile.addressNumber?.trim() || parsed.number || '',
+    complement: profile.addressComplement?.trim() || parsed.complement || '',
+    neighborhood: fallbackNb || parsed.neighborhood || '',
+    cityUf: formatCityUf(resolvedCity || 'Porto Alegre', resolvedUf || 'RS'),
+  };
+}
+
+export function validateRequiredStructuredAddress(
+  addr: StructuredAddressValue
+): string | null {
+  if (onlyCepDigits(addr.cep).length !== 8) {
+    return 'Informe um CEP válido com 8 dígitos (ex.: 90010-000).';
+  }
+  if (addr.street.trim().length < 3) {
+    return 'Informe a Rua / Logradouro completo.';
+  }
+  if (!addr.number.trim()) {
+    return 'Informe o Número do endereço (ou "S/N" se não houver).';
+  }
+  if (addr.neighborhood.trim().length < 2) {
+    return 'Informe o Bairro.';
+  }
+  const { city, uf } = splitCityUf(addr.cityUf);
+  if (city.length < 2) {
+    return 'Informe a Cidade.';
+  }
+  if (uf.length !== 2) {
+    return 'Informe a UF com 2 letras (ex.: RS).';
+  }
+  return null;
+}
+
 interface NominatimAddressObj {
   road?: string;
   pedestrian?: string;

@@ -518,7 +518,7 @@ export function MerchantOrdersListSection({
 
                     {isInProgress && order.confirmationCode && (
                       <div
-                        className={`inline-flex flex-col gap-0.5 rounded-xl border-2 px-3 py-2 shadow-2xs ${
+                        className={`print:hidden inline-flex flex-col gap-0.5 rounded-xl border-2 px-3 py-2 shadow-2xs ${
                           isBuyerPurchase && isAwaitingStorefrontPix
                             ? 'border-amber-300 bg-amber-50/70 text-amber-950'
                             : 'border-emerald-400 bg-emerald-50 text-emerald-950'
@@ -1049,7 +1049,7 @@ export function MerchantOrdersListSection({
                               Código de Retirada
                             </span>
                             {order.confirmationCode && (
-                              <div className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400 bg-emerald-50 px-2.5 py-1">
+                              <div className="print:hidden inline-flex items-center gap-1.5 rounded-md border border-emerald-400 bg-emerald-50 px-2.5 py-1">
                                 <span className="text-[11px] font-bold uppercase text-emerald-900">
                                   Código Confirmação (4 dígitos):
                                 </span>

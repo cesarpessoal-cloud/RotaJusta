@@ -1880,7 +1880,7 @@ export function MerchantPanel({
                 A entrega foi gravada no Supabase e já está disponível no mural dos entregadores online.
               </p>
               {lastCreatedOrder.confirmationCode && (
-                <p className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-900">
+                <p className="print:hidden inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-900">
                   <span>Código de Confirmação do Cliente (Split):</span>
                   <strong className="font-mono font-black tracking-widest text-zinc-950">
                     {lastCreatedOrder.confirmationCode}

@@ -646,7 +646,7 @@ export function PublicThirdPartyTrackingPage({
 
             {/* Código de 4 Dígitos para Recebimento por Terceiro */}
             {order.confirmationCode && order.status !== 'Cancelado' && (
-              <div className="rounded-2xl border-2 border-emerald-500 bg-emerald-50 p-4 sm:p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="print:hidden rounded-2xl border-2 border-emerald-500 bg-emerald-50 p-4 sm:p-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="space-y-1">
                   <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-950">
                     <KeyRound className="h-4 w-4 text-emerald-700" aria-hidden="true" />

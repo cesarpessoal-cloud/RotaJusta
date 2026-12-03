@@ -22,6 +22,7 @@ import {
   UserPlus,
   Zap,
 } from 'lucide-react';
+import { AddressAutocompleteFields } from './AddressAutocompleteFields';
 import { BusinessSegmentField } from './BusinessSegmentField';
 import { CourierAvatar } from './CourierAvatar';
 import { FipeVehicleFields } from './FipeVehicleFields';
@@ -52,6 +53,12 @@ import {
   OTHER_BUSINESS_SEGMENT_OPTION,
   resolveFinalBusinessSegment,
 } from '../utils/businessSegments';
+import {
+  formatFullAddressLine,
+  splitCityUf,
+  StructuredAddressValue,
+  validateRequiredStructuredAddress,
+} from '../utils/addressLookup';
 import { isValidBrazilianPlate } from '../utils/courierIdentity';
 import { getFipeGroupForVehicleType } from '../utils/fipeApi';
 import { isValidEmail, normalizeEmail } from '../utils/emailValidation';
@@ -137,6 +144,15 @@ export function AuthScreen({
   const [regEmail, setRegEmail] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regPin, setRegPin] = useState('');
+  const [regCustomerAddr, setRegCustomerAddr] =
+    useState<StructuredAddressValue>({
+      cep: '',
+      street: '',
+      number: '',
+      complement: '',
+      neighborhood: '',
+      cityUf: 'Porto Alegre / RS',
+    });
   const [vehicleType, setVehicleType] = useState<VehicleType>('Moto');
   const [propulsion, setPropulsion] = useState<PropulsionType>('Elétrico');
   const [regAvatarUrl, setRegAvatarUrl] = useState<string>('');
@@ -169,6 +185,14 @@ export function AuthScreen({
     setCompanyLegalName('');
     setRegSegmentOption('');
     setRegSegmentCustom('');
+    setRegCustomerAddr({
+      cep: '',
+      street: '',
+      number: '',
+      complement: '',
+      neighborhood: '',
+      cityUf: 'Porto Alegre / RS',
+    });
     setCnpjLookupStatus(null);
     lastLookedUpCnpjRef.current = '';
     setRegError('');
@@ -606,6 +630,22 @@ export function AuthScreen({
       return;
     }
 
+    let resolvedCustomerAddrLine: string | undefined;
+    let resolvedCustomerCity: string | undefined;
+    let resolvedCustomerUf: string | undefined;
+
+    if (regRole === 'lojista') {
+      const addrError = validateRequiredStructuredAddress(regCustomerAddr);
+      if (addrError) {
+        setRegError(`Endereço obrigatório do cliente: ${addrError}`);
+        return;
+      }
+      resolvedCustomerAddrLine = formatFullAddressLine(regCustomerAddr);
+      const parsedCityUf = splitCityUf(regCustomerAddr.cityUf);
+      resolvedCustomerCity = parsedCityUf.city;
+      resolvedCustomerUf = parsedCityUf.uf;
+    }
+
     if (regRole === 'entregador') {
       if (!regVehicleModel.trim() || !regVehicleColor.trim()) {
         setRegError(
@@ -634,7 +674,21 @@ export function AuthScreen({
         phone: regPhone.trim(),
         document: regDocument,
         documentNumber: docDigits,
-        neighborhood: 'Porto Alegre',
+        address: regRole === 'lojista' ? resolvedCustomerAddrLine : undefined,
+        cep: regRole === 'lojista' ? regCustomerAddr.cep.trim() : undefined,
+        street: regRole === 'lojista' ? regCustomerAddr.street.trim() : undefined,
+        addressNumber:
+          regRole === 'lojista' ? regCustomerAddr.number.trim() : undefined,
+        addressComplement:
+          regRole === 'lojista'
+            ? regCustomerAddr.complement.trim() || undefined
+            : undefined,
+        neighborhood:
+          regRole === 'lojista'
+            ? regCustomerAddr.neighborhood.trim() || 'Porto Alegre'
+            : 'Porto Alegre',
+        city: regRole === 'lojista' ? resolvedCustomerCity : undefined,
+        uf: regRole === 'lojista' ? resolvedCustomerUf : undefined,
         avatarUrl: regAvatarUrl || undefined,
         vehicleType: regRole === 'entregador' ? vehicleType : undefined,
         propulsion: regRole === 'entregador' ? propulsion : undefined,
@@ -1510,6 +1564,25 @@ export function AuthScreen({
                   />
                 </div>
               </div>
+
+              {regChoice === 'pf_solicitante' && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5 space-y-2.5">
+                  <p className="text-[11px] font-medium text-emerald-900">
+                    Validação de Segurança da Conta · Este endereço será salvo no seu perfil para autopreenchimento nas suas compras.
+                  </p>
+                  <AddressAutocompleteFields
+                    idPrefix="reg-customer"
+                    sectionLabel="Endereço Principal do Cliente (Obrigatório)"
+                    separateCityAndUf
+                    requiredFields
+                    value={regCustomerAddr}
+                    onChange={(next) => {
+                      setRegCustomerAddr(next);
+                      if (regError) setRegError('');
+                    }}
+                  />
+                </div>
+              )}
 
               {regRole === 'entregador' && (
                 <div className="space-y-3.5 border-t border-zinc-200 pt-3.5">

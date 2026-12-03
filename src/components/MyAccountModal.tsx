@@ -9,6 +9,7 @@ import {
   KeyRound,
   Lock,
   Mail,
+  MapPin,
   Phone,
   QrCode,
   ShieldCheck,
@@ -59,6 +60,14 @@ import {
   parseBusinessSegmentToForm,
   resolveFinalBusinessSegment,
 } from '../utils/businessSegments';
+import {
+  buildStructuredAddressFromProfile,
+  formatFullAddressLine,
+  splitCityUf,
+  StructuredAddressValue,
+  validateRequiredStructuredAddress,
+} from '../utils/addressLookup';
+import { AddressAutocompleteFields } from './AddressAutocompleteFields';
 import { BusinessSegmentField } from './BusinessSegmentField';
 import { CourierAvatar } from './CourierAvatar';
 import { FipeVehicleFields } from './FipeVehicleFields';
@@ -90,6 +99,18 @@ export function MyAccountModal({
   const [basicMsg, setBasicMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(
     null
   );
+
+  // Primary Registered Address State
+  const isPfClientAccount =
+    currentUser.role === 'lojista' && currentUser.personType !== 'PJ';
+  const [addressValue, setAddressValue] = useState<StructuredAddressValue>(() =>
+    buildStructuredAddressFromProfile(currentUser)
+  );
+  const [isSavingAddress, setIsSavingAddress] = useState(false);
+  const [addressMsg, setAddressMsg] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
 
   // Courier Visual Identity & Vehicle State
   const isCourierProfile =
@@ -253,6 +274,67 @@ export function MyAccountModal({
       });
     } finally {
       setIsSavingBasic(false);
+    }
+  };
+
+  const handleSavePrimaryAddress = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddressMsg(null);
+
+    if (isPfClientAccount) {
+      const addrError = validateRequiredStructuredAddress(addressValue);
+      if (addrError) {
+        setAddressMsg({ type: 'err', text: addrError });
+        return;
+      }
+    } else if (!addressValue.street.trim()) {
+      setAddressMsg({
+        type: 'err',
+        text: 'Informe a Rua / Logradouro para salvar o endereço principal.',
+      });
+      return;
+    }
+
+    const formattedLine = formatFullAddressLine(addressValue);
+    const { city, uf } = splitCityUf(addressValue.cityUf);
+
+    setIsSavingAddress(true);
+    try {
+      const updated = await updateBasicAccountInfoInSupabase({
+        profileId: currentUser.id,
+        name: nameInput.trim() || currentUser.name,
+        email: emailInput.trim()
+          ? normalizeEmail(emailInput)
+          : currentUser.email || '',
+        acceptsMarketing: acceptsMarketingInput,
+        avatarUrl: avatarUrlInput.trim() || null,
+        address: formattedLine,
+        cep: addressValue.cep.trim(),
+        street: addressValue.street.trim(),
+        addressNumber: addressValue.number.trim(),
+        addressComplement: addressValue.complement.trim(),
+        neighborhood: addressValue.neighborhood.trim() || 'Porto Alegre',
+        city,
+        uf,
+      });
+      onProfileUpdated(
+        updated,
+        'Endereço principal salvo e sincronizado com o Supabase.'
+      );
+      setAddressMsg({
+        type: 'ok',
+        text: 'Endereço principal atualizado! Ele será preenchido automaticamente nas suas próximas compras.',
+      });
+    } catch (err) {
+      setAddressMsg({
+        type: 'err',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Erro ao atualizar endereço principal.',
+      });
+    } finally {
+      setIsSavingAddress(false);
     }
   };
 
@@ -737,6 +819,28 @@ export function MyAccountModal({
                 {currentUser.twoFactorEnabled ? '2FA Ativo' : '2FA Inativo'}
               </span>
             </div>
+            {currentUser.role !== 'admin' && (
+              <div className="sm:col-span-4 border-t border-zinc-100 pt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="text-zinc-400">Endereço Principal:</span>
+                <span className="font-medium text-zinc-800">
+                  {currentUser.address
+                    ? [
+                        currentUser.address,
+                        currentUser.neighborhood &&
+                        currentUser.neighborhood !== 'Porto Alegre'
+                          ? currentUser.neighborhood
+                          : null,
+                        currentUser.city
+                          ? `${currentUser.city}${currentUser.uf ? `/${currentUser.uf}` : ''}`
+                          : null,
+                        currentUser.cep ? `CEP ${currentUser.cep}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : 'Ainda não informado — preencha abaixo'}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Section 1: Display Name & Recovery Email + Locked CPF/CNPJ */}
@@ -955,6 +1059,64 @@ export function MyAccountModal({
               </button>
             </div>
           </form>
+
+          {/* Section 1.1: Endereço Principal Cadastrado */}
+          {currentUser.role !== 'admin' && (
+            <form
+              onSubmit={handleSavePrimaryAddress}
+              className="rounded-xl border border-emerald-200 bg-white p-5 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <MapPin
+                    className="h-4 w-4 text-emerald-600"
+                    aria-hidden="true"
+                  />
+                  <h3 className="font-display text-sm font-semibold text-zinc-900">
+                    Endereço Principal Cadastrado
+                  </h3>
+                </div>
+                <span className="text-[11px] font-medium text-emerald-700">
+                  Usado para autopreenchimento no checkout
+                </span>
+              </div>
+
+              <AddressAutocompleteFields
+                idPrefix="acc-primary-addr"
+                separateCityAndUf
+                requiredFields={isPfClientAccount}
+                value={addressValue}
+                onChange={(next) => {
+                  setAddressValue(next);
+                  if (addressMsg) setAddressMsg(null);
+                }}
+              />
+
+              {addressMsg && (
+                <p
+                  className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                    addressMsg.type === 'ok'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-red-200 bg-red-50 text-red-700'
+                  }`}
+                >
+                  {addressMsg.text}
+                </p>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={isSavingAddress}
+                  className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  {isSavingAddress
+                    ? 'Salvando...'
+                    : 'Salvar Endereço Principal'}
+                </button>
+              </div>
+            </form>
+          )}
 
           {/* Section 1.25: Foto, Modelo/Cor e Placa (Entregador / Motorista) */}
           {isCourierProfile && (

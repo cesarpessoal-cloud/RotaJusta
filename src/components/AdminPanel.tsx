@@ -1976,7 +1976,7 @@ export function AdminPanel({
                           <OrderStatusBadge status={order.status} />
                           <FinancialCustodyBadge status={effectiveCustody} compact />
                           {order.confirmationCode && (
-                            <span className="rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] font-bold text-zinc-800">
+                            <span className="print:hidden rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 font-mono text-[11px] font-bold text-zinc-800">
                               Cód. Cliente: {order.confirmationCode}
                             </span>
                           )}
@@ -2926,7 +2926,7 @@ export function AdminPanel({
                           compact
                         />
                         {order.confirmationCode && (
-                          <span className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-900 tabular-nums">
+                          <span className="print:hidden inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-bold text-emerald-900 tabular-nums">
                             <span>Cód. Entrega:</span>
                             <strong className="tracking-wider">
                               {order.confirmationCode}
@@ -3099,7 +3099,7 @@ export function AdminPanel({
                           Criado em {formatDateTimeBR(order.createdAt)}
                         </p>
                         {order.confirmationCode && (
-                          <div className="mt-1 inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-900 tabular-nums">
+                          <div className="print:hidden mt-1 inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-900 tabular-nums">
                             <span>Código de Confirmação (4 dígitos):</span>
                             <strong className="font-mono text-xs font-black tracking-[0.18em] text-emerald-800">
                               {order.confirmationCode}

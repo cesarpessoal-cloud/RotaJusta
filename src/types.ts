@@ -208,6 +208,11 @@ export interface Profile {
   neighborhood: string;
   address?: string;
   cep?: string;
+  street?: string;
+  addressNumber?: string;
+  addressComplement?: string;
+  city?: string;
+  uf?: string;
   twoFactorEnabled?: boolean;
   avatarUrl?: string;
   vehicleType?: VehicleType;

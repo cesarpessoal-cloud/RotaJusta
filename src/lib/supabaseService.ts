@@ -934,6 +934,11 @@ interface CustomerAddressMeta {
   addr?: string;
   nb?: string;
   cep?: string;
+  st?: string;
+  num?: string;
+  comp?: string;
+  city?: string;
+  uf?: string;
 }
 
 function encodeCustomerAddressMeta(meta: CustomerAddressMeta): string | null {
@@ -941,6 +946,11 @@ function encodeCustomerAddressMeta(meta: CustomerAddressMeta): string | null {
   if (meta.addr?.trim()) compact.addr = meta.addr.trim();
   if (meta.nb?.trim()) compact.nb = meta.nb.trim();
   if (meta.cep?.trim()) compact.cep = meta.cep.trim();
+  if (meta.st?.trim()) compact.st = meta.st.trim();
+  if (meta.num?.trim()) compact.num = meta.num.trim();
+  if (meta.comp?.trim()) compact.comp = meta.comp.trim();
+  if (meta.city?.trim()) compact.city = meta.city.trim();
+  if (meta.uf?.trim()) compact.uf = meta.uf.trim().toUpperCase();
   if (Object.keys(compact).length === 0) return null;
   return `${CUSTOMER_ADDR_META_PREFIX}${JSON.stringify(compact)}`;
 }
@@ -1171,7 +1181,16 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
       fallbackMeta?.addr ||
       customerAddrMeta?.addr ||
       undefined,
-    cep: customerAddrMeta?.cep || undefined,
+    cep:
+      storefront?.storeCep ||
+      fallbackMeta?.cep ||
+      customerAddrMeta?.cep ||
+      undefined,
+    street: customerAddrMeta?.st || undefined,
+    addressNumber: customerAddrMeta?.num || undefined,
+    addressComplement: customerAddrMeta?.comp || undefined,
+    city: customerAddrMeta?.city || undefined,
+    uf: customerAddrMeta?.uf || undefined,
     businessSegment: row.business_segment?.trim() || undefined,
     twoFactorEnabled: Boolean(row.two_factor_enabled),
     avatarUrl: resolvedAvatar,
@@ -2707,6 +2726,28 @@ export async function insertProfileInSupabase(
         })
       : null;
 
+  const customerAddrMetaEncoded =
+    resolvedPersonType === 'PF' &&
+    profile.role === 'lojista' &&
+    (profile.address?.trim() || profile.street?.trim() || profile.cep?.trim())
+      ? encodeCustomerAddressMeta({
+          addr:
+            profile.address?.trim() ||
+            formatFullAddressLine({
+              street: profile.street || '',
+              number: profile.addressNumber || '',
+              complement: profile.addressComplement,
+            }),
+          nb: profile.neighborhood?.trim() || 'Porto Alegre',
+          cep: profile.cep?.trim() || undefined,
+          st: profile.street?.trim() || undefined,
+          num: profile.addressNumber?.trim() || undefined,
+          comp: profile.addressComplement?.trim() || undefined,
+          city: profile.city?.trim() || undefined,
+          uf: profile.uf?.trim() || undefined,
+        })
+      : null;
+
   const basePayload: Record<string, unknown> = {
     name: profile.name,
     phone: normalizedPhone,
@@ -2717,7 +2758,7 @@ export async function insertProfileInSupabase(
     company_legal_name:
       resolvedPersonType === 'PJ'
         ? profile.companyLegalName?.trim() || null
-        : null,
+        : customerAddrMetaEncoded,
     vehicle_type: isDriverOrCourier ? profile.vehicleType ?? null : null,
     propulsion: isDriverOrCourier ? profile.propulsion ?? null : null,
     max_radius_km:
@@ -2805,6 +2846,11 @@ export interface StorefrontCustomerAuthInput {
   address?: string;
   neighborhood?: string;
   cep?: string;
+  street?: string;
+  addressNumber?: string;
+  addressComplement?: string;
+  city?: string;
+  uf?: string;
   accessPin: string;
 }
 
@@ -2906,6 +2952,11 @@ export async function authenticateOrRegisterStorefrontCustomerInSupabase(
     addr: cleanAddress,
     nb: input.neighborhood?.trim() || 'Porto Alegre',
     cep: input.cep?.trim() || undefined,
+    st: input.street?.trim() || undefined,
+    num: input.addressNumber?.trim() || undefined,
+    comp: input.addressComplement?.trim() || undefined,
+    city: input.city?.trim() || undefined,
+    uf: input.uf?.trim() || undefined,
   });
 
   const basePayload: Record<string, unknown> = {
@@ -3818,6 +3869,14 @@ export async function updateBasicAccountInfoInSupabase(params: {
   acceptsMarketing?: boolean;
   businessSegment?: string;
   avatarUrl?: string | null;
+  address?: string;
+  neighborhood?: string;
+  cep?: string;
+  street?: string;
+  addressNumber?: string;
+  addressComplement?: string;
+  city?: string;
+  uf?: string;
 }): Promise<Profile> {
   const cleanEmail = normalizeEmail(params.email || '');
   if (cleanEmail) {
@@ -3828,6 +3887,87 @@ export async function updateBasicAccountInfoInSupabase(params: {
     name: params.name.trim(),
     email: cleanEmail || null,
   };
+
+  const hasAddressUpdate =
+    params.address !== undefined ||
+    params.street !== undefined ||
+    params.cep !== undefined ||
+    params.neighborhood !== undefined ||
+    params.city !== undefined ||
+    params.uf !== undefined;
+
+  if (hasAddressUpdate) {
+    const { data: existingRow } = await supabase
+      .from('profiles')
+      .select('person_type, role, company_legal_name')
+      .eq('id', params.profileId)
+      .maybeSingle();
+
+    const existingTyped = existingRow as {
+      person_type?: string | null;
+      role?: string | null;
+      company_legal_name?: string | null;
+    } | null;
+
+    const { cleanedRaw, payMeta } = extractPaymentMetaTag(
+      existingTyped?.company_legal_name
+    );
+    const resolvedAddressLine =
+      params.address?.trim() ||
+      formatFullAddressLine({
+        street: params.street || '',
+        number: params.addressNumber || '',
+        complement: params.addressComplement,
+      });
+
+    const isDriver =
+      existingTyped?.role === 'entregador' ||
+      existingTyped?.role === 'motorista';
+    const isPj = existingTyped?.person_type === 'PJ';
+
+    if (isPj) {
+      const { cleanLegalName, storefront } =
+        decodeStorefrontMetaFromCompanyName(cleanedRaw);
+      const nextStorefront: MerchantStorefrontConfig = {
+        ...(storefront || { products: [] }),
+        storeCep: params.cep?.trim() || storefront?.storeCep,
+        storeAddress: resolvedAddressLine || storefront?.storeAddress,
+        storeNeighborhood:
+          params.neighborhood?.trim() || storefront?.storeNeighborhood,
+      };
+      basePayload.company_legal_name = mergePaymentMetaTag(
+        encodeStorefrontMetaInCompanyName(cleanLegalName, nextStorefront),
+        payMeta
+      );
+    } else if (isDriver) {
+      const existingCourierMeta = decodeCourierIdentityMeta(cleanedRaw) || {};
+      const nextCourierMeta = encodeCourierIdentityMeta({
+        ...existingCourierMeta,
+        addr: resolvedAddressLine || existingCourierMeta.addr,
+        cep: params.cep?.trim() || existingCourierMeta.cep,
+        nb: params.neighborhood?.trim() || existingCourierMeta.nb,
+      });
+      basePayload.company_legal_name = mergePaymentMetaTag(
+        nextCourierMeta,
+        payMeta
+      );
+    } else {
+      const addrEncoded = encodeCustomerAddressMeta({
+        addr: resolvedAddressLine,
+        nb: params.neighborhood?.trim() || 'Porto Alegre',
+        cep: params.cep?.trim() || undefined,
+        st: params.street?.trim() || undefined,
+        num: params.addressNumber?.trim() || undefined,
+        comp: params.addressComplement?.trim() || undefined,
+        city: params.city?.trim() || undefined,
+        uf: params.uf?.trim() || undefined,
+      });
+      basePayload.company_legal_name = mergePaymentMetaTag(
+        addrEncoded,
+        payMeta
+      );
+    }
+  }
 
   const { data, error } = await runProfileQuery(
     (
