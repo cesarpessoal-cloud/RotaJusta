@@ -39,6 +39,7 @@ import {
 } from '../constants/portoAlegre';
 import {
   CourierQuickNoticeType,
+  CustomerDeliveryRating,
   Order,
   PixKeyType,
   Profile,
@@ -101,6 +102,10 @@ import {
   PropulsionTag,
   VerifiedSealBadge,
 } from './EvBadge';
+import {
+  CustomerDeliveryRatingModal,
+  CustomerDeliveryRatingSubmitPayload,
+} from './CustomerDeliveryRatingModal';
 import { PixQrCodeSettlement } from './PixQrCodeSettlement';
 import { PortoAlegreMap } from './PortoAlegreMap';
 import { OrderRatingBox, RatingBadge } from './RatingWidgets';
@@ -114,6 +119,7 @@ interface CourierBoardProps {
   waitingOrders: Order[];
   orders: Order[];
   ratings: Rating[];
+  customerRatings?: CustomerDeliveryRating[];
   activeCourierId: string;
   platformPixKey?: string | null;
   onSelectCourier: (id: string) => void;
@@ -149,6 +155,9 @@ interface CourierBoardProps {
     stars: number;
     comment?: string;
   }) => Promise<void>;
+  onSubmitCustomerDeliveryRating?: (
+    payload: CustomerDeliveryRatingSubmitPayload
+  ) => Promise<void>;
 }
 
 export function CourierBoard({
@@ -158,6 +167,7 @@ export function CourierBoard({
   waitingOrders,
   orders,
   ratings,
+  customerRatings = [],
   activeCourierId,
   platformPixKey = null,
   onSelectCourier,
@@ -174,6 +184,7 @@ export function CourierBoard({
   onConfirmCourierPixReceipt,
   onCourierProfileUpdated,
   onSubmitRating,
+  onSubmitCustomerDeliveryRating,
 }: CourierBoardProps) {
   const activeCourier = useMemo(() => {
     if (lockedCourier) return lockedCourier;
@@ -200,6 +211,8 @@ export function CourierBoard({
     Record<string, string | null>
   >({});
   const [completingOrderId, setCompletingOrderId] = useState<string | null>(null);
+  const [pendingCustomerRatingOrder, setPendingCustomerRatingOrder] =
+    useState<Order | null>(null);
   const [previewMapOrderId, setPreviewMapOrderId] = useState<string | null>(null);
   const [gpsStageByOrder, setGpsStageByOrder] = useState<
     Record<string, 'pickup' | 'delivery'>
@@ -533,6 +546,7 @@ export function CourierBoard({
       }));
       return;
     }
+    const completedSnapshot = orders.find((o) => o.id === orderId) || null;
     setInlineCodeErrorByOrder((prev) => ({
       ...prev,
       [orderId]: null,
@@ -545,6 +559,17 @@ export function CourierBoard({
         delete copy[orderId];
         return copy;
       });
+      if (
+        completedSnapshot &&
+        onSubmitCustomerDeliveryRating &&
+        !customerRatings.some(
+          (r) =>
+            r.deliveryId === completedSnapshot.id &&
+            r.courierId === activeCourier?.id
+        )
+      ) {
+        setPendingCustomerRatingOrder(completedSnapshot);
+      }
     } catch (err) {
       setInlineCodeErrorByOrder((prev) => ({
         ...prev,
@@ -600,11 +625,23 @@ export function CourierBoard({
       return;
     }
 
+    const completedSnapshot = orders.find((o) => o.id === orderId) || null;
     setConfirmationCodeError(null);
     setIsCompletingSettlement(true);
     try {
       await onCompleteOrder(orderId, digits);
       setSettlementModalOrderId(null);
+      if (
+        completedSnapshot &&
+        onSubmitCustomerDeliveryRating &&
+        !customerRatings.some(
+          (r) =>
+            r.deliveryId === completedSnapshot.id &&
+            r.courierId === activeCourier?.id
+        )
+      ) {
+        setPendingCustomerRatingOrder(completedSnapshot);
+      }
     } catch (err) {
       setConfirmationCodeError(
         err instanceof Error
@@ -3067,6 +3104,19 @@ export function CourierBoard({
           </div>
         );
       })()}
+
+      {onSubmitCustomerDeliveryRating && (
+        <CustomerDeliveryRatingModal
+          order={pendingCustomerRatingOrder}
+          courierId={activeCourier.id}
+          courierName={activeCourier.name}
+          onSubmit={async (payload) => {
+            await onSubmitCustomerDeliveryRating(payload);
+            setPendingCustomerRatingOrder(null);
+          }}
+          onSkip={() => setPendingCustomerRatingOrder(null)}
+        />
+      )}
     </div>
   );
 }

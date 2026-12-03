@@ -38,6 +38,7 @@ import { AdminProfileUpdateInput } from '../lib/supabaseService';
 import {
   ApprovalStatus,
   CourierDocumentFileMeta,
+  CustomerDeliveryRating,
   Order,
   PaymentStatus,
   PersonType,
@@ -123,6 +124,7 @@ interface AdminPanelProps {
   profiles: Profile[];
   orders: Order[];
   ratings: Rating[];
+  customerRatings?: CustomerDeliveryRating[];
   platformPixKey: string | null;
   isDatabaseEmpty: boolean;
   isSeeding: boolean;
@@ -189,6 +191,7 @@ export function AdminPanel({
   profiles,
   orders,
   ratings,
+  customerRatings = [],
   platformPixKey,
   isDatabaseEmpty,
   isSeeding,
@@ -1019,17 +1022,161 @@ export function AdminPanel({
   );
 
   const ratingsSummary = useMemo(() => {
-    if (ratings.length === 0) {
+    const allStars = [
+      ...ratings.map((r) => r.stars),
+      ...customerRatings.map((r) => r.stars),
+    ];
+    if (allStars.length === 0) {
       return { count: 0, avg: 0, fiveStarCount: 0 };
     }
-    const sum = ratings.reduce((acc, r) => acc + r.stars, 0);
-    const fiveStarCount = ratings.filter((r) => r.stars === 5).length;
+    const sum = allStars.reduce((acc, s) => acc + s, 0);
+    const fiveStarCount = allStars.filter((s) => s === 5).length;
     return {
-      count: ratings.length,
-      avg: Number((sum / ratings.length).toFixed(1)),
+      count: allStars.length,
+      avg: Number((sum / allStars.length).toFixed(1)),
       fiveStarCount,
     };
-  }, [ratings]);
+  }, [ratings, customerRatings]);
+
+  const customerRatingStats = useMemo(() => {
+    type Bucket = {
+      key: string;
+      customerId?: string;
+      customerName: string;
+      customerPhone?: string;
+      sum: number;
+      count: number;
+      items: CustomerDeliveryRating[];
+    };
+
+    const byId = new Map<string, Bucket>();
+    const byPhone = new Map<string, Bucket>();
+    const byName = new Map<string, Bucket>();
+    const summaries = new Map<string, Bucket>();
+
+    const addToMap = (
+      map: Map<string, Bucket>,
+      key: string,
+      item: CustomerDeliveryRating
+    ) => {
+      if (!key) return;
+      const existing = map.get(key);
+      if (existing) {
+        existing.sum += item.stars;
+        existing.count += 1;
+        existing.items.push(item);
+        if (!existing.customerId && item.customerId) {
+          existing.customerId = item.customerId;
+        }
+        if (!existing.customerPhone && item.customerPhone) {
+          existing.customerPhone = item.customerPhone;
+        }
+      } else {
+        map.set(key, {
+          key,
+          customerId: item.customerId,
+          customerName: item.customerName || 'Cliente',
+          customerPhone: item.customerPhone,
+          sum: item.stars,
+          count: 1,
+          items: [item],
+        });
+      }
+    };
+
+    for (const item of customerRatings) {
+      if (item.customerId) {
+        addToMap(byId, item.customerId, item);
+      }
+      const phoneDigits = onlyDigits(item.customerPhone || '');
+      if (phoneDigits.length >= 8) {
+        addToMap(byPhone, phoneDigits, item);
+      }
+      const normName = (item.customerName || '').trim().toLowerCase();
+      if (normName) {
+        addToMap(byName, normName, item);
+      }
+
+      const summaryKey =
+        item.customerId ||
+        (phoneDigits.length >= 8 ? `tel:${phoneDigits}` : `name:${normName || item.id}`);
+      addToMap(summaries, summaryKey, item);
+    }
+
+    const clientSummaries = Array.from(summaries.values())
+      .map((bucket) => ({
+        key: bucket.key,
+        customerId: bucket.customerId,
+        customerName: bucket.customerName,
+        customerPhone: bucket.customerPhone,
+        avg: Number((bucket.sum / bucket.count).toFixed(2)),
+        count: bucket.count,
+        items: bucket.items,
+      }))
+      .sort((a, b) => b.count - a.count || b.avg - a.avg);
+
+    return { byId, byPhone, byName, clientSummaries };
+  }, [customerRatings]);
+
+  const getEffectiveProfileRating = (profile: Profile) => {
+    const mutualForProfile = ratings.filter((r) => r.toProfileId === profile.id);
+    const phoneDigits = onlyDigits(profile.phone || '');
+    const custBucket =
+      customerRatingStats.byId.get(profile.id) ||
+      (getProfileCategory(profile) === 'pf' && phoneDigits.length >= 8
+        ? customerRatingStats.byPhone.get(phoneDigits)
+        : undefined);
+
+    const combinedCount = mutualForProfile.length + (custBucket?.count || 0);
+    if (combinedCount > 0 && combinedCount >= (profile.ratingCount ?? 0)) {
+      const combinedSum =
+        mutualForProfile.reduce((acc, r) => acc + r.stars, 0) +
+        (custBucket?.sum || 0);
+      return {
+        avg: Number((combinedSum / combinedCount).toFixed(2)),
+        count: combinedCount,
+      };
+    }
+
+    return {
+      avg: profile.ratingAvg,
+      count: profile.ratingCount,
+    };
+  };
+
+  const getCustomerRatingForOrder = (order: Order) => {
+    const cid = order.buyerId || order.storefrontOrder?.customerId;
+    const phoneDigits = onlyDigits(
+      order.buyerPhone || order.storefrontOrder?.customerPhone || ''
+    );
+    const cname = (order.storefrontOrder?.customerName || '').trim().toLowerCase();
+
+    const bucket =
+      (cid ? customerRatingStats.byId.get(cid) : undefined) ||
+      (phoneDigits.length >= 8
+        ? customerRatingStats.byPhone.get(phoneDigits)
+        : undefined) ||
+      (cname ? customerRatingStats.byName.get(cname) : undefined);
+
+    if (bucket && bucket.count > 0) {
+      return {
+        avg: Number((bucket.sum / bucket.count).toFixed(2)),
+        count: bucket.count,
+      };
+    }
+
+    if (cid) {
+      const matchedProfile = profileById.get(cid);
+      if (matchedProfile && (matchedProfile.ratingCount ?? 0) > 0) {
+        return {
+          avg: matchedProfile.ratingAvg,
+          count: matchedProfile.ratingCount,
+        };
+      }
+    }
+
+    return null;
+  };
 
   const roleLabel = (profile: Profile) => {
     const cat = getProfileCategory(profile);
@@ -1096,6 +1243,8 @@ export function AdminPanel({
     const isDriver = category === 'entregador';
     const courierDocsList = isDriver ? getOrderedCourierDocuments(profile) : [];
 
+    const effectiveRating = getEffectiveProfileRating(profile);
+
     return (
       <article
         key={profile.id}
@@ -1112,7 +1261,7 @@ export function AdminPanel({
             <h3 className="font-display text-base font-semibold text-zinc-900">
               {profile.businessName || profile.name}
             </h3>
-            <RatingBadge avg={profile.ratingAvg} count={profile.ratingCount} />
+            <RatingBadge avg={effectiveRating.avg} count={effectiveRating.count} />
             {isPfSolicitante && (
               <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800">
                 <User className="h-3 w-3" aria-hidden="true" />
@@ -1610,7 +1759,7 @@ export function AdminPanel({
                 : 'bg-amber-100 text-amber-900'
             }`}
           >
-            {ratings.length}
+            {ratings.length + customerRatings.length}
           </span>
         </button>
       </div>
@@ -1673,7 +1822,7 @@ export function AdminPanel({
                 {ratingsSummary.count}
               </p>
               <p className="mt-1 text-xs text-zinc-500">
-                Registradas na tabela ratings
+                Mútuas + avaliações rápidas de clientes
               </p>
             </div>
 
@@ -1702,6 +1851,149 @@ export function AdminPanel({
                 Excelência em entregas e coletas
               </p>
             </div>
+          </div>
+
+          {/* Avaliações Rápidas de Clientes pelos Entregadores (avaliacoes_entrega) */}
+          <div className="space-y-3">
+            <div>
+              <h2 className="font-display text-xl font-semibold text-zinc-900">
+                Avaliações de Clientes pelos Entregadores
+              </h2>
+              <p className="text-xs text-zinc-500">
+                Nota média dos clientes e feedbacks rápidos registrados após a confirmação da entrega.
+              </p>
+            </div>
+
+            {customerRatingStats.clientSummaries.length > 0 && (
+              <div className="flex flex-wrap gap-2 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5">
+                {customerRatingStats.clientSummaries.map((summary) => (
+                  <div
+                    key={summary.key}
+                    className="inline-flex items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs"
+                  >
+                    <span className="font-semibold text-zinc-900">
+                      {summary.customerName}
+                    </span>
+                    <RatingBadge
+                      avg={summary.avg}
+                      count={summary.count}
+                      compact
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {customerRatings.length === 0 ? (
+              <div className="rounded-xl border border-zinc-200 bg-white p-8 text-center space-y-1.5">
+                <Star
+                  className="mx-auto h-7 w-7 text-amber-500"
+                  aria-hidden="true"
+                />
+                <p className="text-sm font-medium text-zinc-900">
+                  Nenhuma avaliação de cliente registrada ainda.
+                </p>
+                <p className="text-xs text-zinc-500">
+                  Quando o entregador concluir uma entrega pelo código de 4 dígitos e avaliar o cliente, a nota aparecerá aqui.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-zinc-200 rounded-xl border border-zinc-200 bg-white overflow-hidden">
+                {customerRatings.map((item) => {
+                  const linkedOrder = orderById.get(item.deliveryId);
+                  const courierUser = profileById.get(item.courierId);
+                  const matchedCustomer = item.customerId
+                    ? profileById.get(item.customerId)
+                    : undefined;
+                  const custAvg = item.customerId
+                    ? customerRatingStats.byId.get(item.customerId)
+                    : undefined;
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="p-4 sm:p-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono font-semibold text-zinc-900">
+                            {item.orderCode || linkedOrder?.code || 'Pedido'}
+                          </span>
+                          <span className="text-zinc-400">·</span>
+                          <span className="font-medium text-zinc-700">
+                            Entregador:{' '}
+                            <strong className="text-zinc-900">
+                              {item.courierName || courierUser?.name || 'Entregador'}
+                            </strong>
+                          </span>
+                          <span className="text-zinc-400">→</span>
+                          <span className="font-semibold text-emerald-800">
+                            {matchedCustomer?.name || item.customerName}
+                          </span>
+                          {custAvg && (
+                            <RatingBadge
+                              avg={Number((custAvg.sum / custAvg.count).toFixed(2))}
+                              count={custAvg.count}
+                              compact
+                            />
+                          )}
+                        </div>
+
+                        {item.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {item.tags.map((tag) => {
+                              const isNegative =
+                                tag === 'Demora para atender' ||
+                                tag === 'Endereço confuso' ||
+                                tag === 'Dificuldade com código';
+                              return (
+                                <span
+                                  key={tag}
+                                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${
+                                    isNegative
+                                      ? 'border-amber-200 bg-amber-50 text-amber-900'
+                                      : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                  }`}
+                                >
+                                  {tag}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {item.comment && (
+                          <p className="text-xs text-zinc-700 italic">
+                            &ldquo;{item.comment}&rdquo;
+                          </p>
+                        )}
+
+                        <p className="text-[11px] font-mono text-zinc-400 tabular-nums">
+                          {formatDateTimeBR(item.createdAt)}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {[1, 2, 3, 4, 5].map((starVal) => (
+                          <Star
+                            key={starVal}
+                            className={`h-4 w-4 ${
+                              starVal <= item.stars
+                                ? 'fill-amber-400 text-amber-500'
+                                : 'text-zinc-200'
+                            }`}
+                            aria-hidden="true"
+                          />
+                        ))}
+                        <span className="ml-1 font-mono text-xs font-bold text-zinc-900">
+                          {item.stars}/5
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="space-y-3">
@@ -2889,6 +3181,7 @@ export function AdminPanel({
               const customerDisplay =
                 order.storefrontOrder?.customerName ||
                 order.destinationNeighborhood;
+              const customerOrderRating = getCustomerRatingForOrder(order);
               const collectedTime = formatShortTimeBR(order.collectedAt);
 
               return (
@@ -2913,6 +3206,13 @@ export function AdminPanel({
                         <span className="truncate text-xs font-medium text-zinc-700">
                           {customerDisplay}
                         </span>
+                        {customerOrderRating && (
+                          <RatingBadge
+                            avg={customerOrderRating.avg}
+                            count={customerOrderRating.count}
+                            compact
+                          />
+                        )}
                         <OrderStatusBadge
                           status={order.status}
                           timestamp={
@@ -3666,8 +3966,8 @@ export function AdminPanel({
                 {getProfileCategory(viewingProfile) === 'entregador' &&
                   viewingProfile.isVerified && <VerifiedSealBadge compact />}
                 <RatingBadge
-                  avg={viewingProfile.ratingAvg}
-                  count={viewingProfile.ratingCount}
+                  avg={getEffectiveProfileRating(viewingProfile).avg}
+                  count={getEffectiveProfileRating(viewingProfile).count}
                 />
                 {viewingProfile.twoFactorEnabled && (
                   <span className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-800">

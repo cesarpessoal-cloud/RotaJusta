@@ -14,6 +14,7 @@ import {
 import { AdminPanel } from './components/AdminPanel';
 import { AuthScreen, AuthTab, RegProfileChoice } from './components/AuthScreen';
 import { CourierBoard } from './components/CourierBoard';
+import { CustomerDeliveryRatingSubmitPayload } from './components/CustomerDeliveryRatingModal';
 import {
   EcommerceCatalogPage,
   EcommerceCatalogSelection,
@@ -50,6 +51,7 @@ import {
   fetchAllProfiles,
   fetchAllRatingsInSupabase,
   fetchApprovedCouriers,
+  fetchCustomerDeliveryRatingsInSupabase,
   fetchDeliveriesForCourier,
   fetchDeliveriesForMerchant,
   fetchDeliveryByIdWithStops,
@@ -68,6 +70,7 @@ import {
   saveMerchantStorefrontInSupabase,
   seedInitialSupabaseData,
   simulatePixCustodyPaymentInSupabase,
+  submitCustomerDeliveryRatingInSupabase,
   submitRatingInSupabase,
   toggleStoreProductActiveInSupabase,
   updateBikeMaxRadiusInSupabase,
@@ -83,6 +86,7 @@ import {
   ApprovalStatus,
   CourierQuickNotice,
   CourierQuickNoticeType,
+  CustomerDeliveryRating,
   MerchantStorefrontConfig,
   Order,
   PjFleetVehicle,
@@ -378,6 +382,9 @@ export default function App() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [waitingOrders, setWaitingOrders] = useState<Order[]>([]);
   const [ratings, setRatings] = useState<Rating[]>([]);
+  const [customerRatings, setCustomerRatings] = useState<
+    CustomerDeliveryRating[]
+  >([]);
   const [platformPixKey, setPlatformPixKey] = useState<string | null>(null);
   const [activeCourierId, setActiveCourierId] = useState<string>('');
   const [activeMerchantId, setActiveMerchantId] = useState<string>('');
@@ -1143,11 +1150,15 @@ export default function App() {
 
       try {
         if (user.role === 'admin') {
-          const [allProfiles, couriers, allRatings] = await Promise.all([
-            fetchAllProfiles(),
-            fetchApprovedCouriers(),
-            fetchAllRatingsInSupabase().catch(() => [] as Rating[]),
-          ]);
+          const [allProfiles, couriers, allRatings, allCustomerRatings] =
+            await Promise.all([
+              fetchAllProfiles(),
+              fetchApprovedCouriers(),
+              fetchAllRatingsInSupabase().catch(() => [] as Rating[]),
+              fetchCustomerDeliveryRatingsInSupabase().catch(
+                () => [] as CustomerDeliveryRating[]
+              ),
+            ]);
 
           const [allDeliveries, waitingDeliveries] = await Promise.all([
             fetchAllDeliveries(allProfiles),
@@ -1163,6 +1174,7 @@ export default function App() {
             waitingDeliveries.filter(isOrderReadyForCourierOffer)
           );
           setRatings(allRatings);
+          setCustomerRatings(allCustomerRatings);
           const adminProf = allProfiles.find((p) => p.id === 'admin' || p.role === 'admin');
           setPlatformPixKey(adminProf?.pixKey || user.pixKey || null);
           setIsDatabaseEmpty(
@@ -1323,12 +1335,16 @@ export default function App() {
           setOrders([]);
           setWaitingOrders([]);
           setRatings([]);
+          setCustomerRatings([]);
           setActiveCourierId('');
         } else {
           // Entregador / Motorista aprovado
-          const [directory, allRatings] = await Promise.all([
+          const [directory, allRatings, allCustomerRatings] = await Promise.all([
             fetchPublicProfilesDirectory(),
             fetchAllRatingsInSupabase().catch(() => [] as Rating[]),
+            fetchCustomerDeliveryRatingsInSupabase().catch(
+              () => [] as CustomerDeliveryRating[]
+            ),
           ]);
           const mergedDirectory = [
             user,
@@ -1360,6 +1376,7 @@ export default function App() {
               .map(stripConfirmationCodeForCourier)
           );
           setRatings(allRatings);
+          setCustomerRatings(allCustomerRatings);
           setActiveCourierId(user.id);
         }
       } catch (err) {
@@ -2944,6 +2961,44 @@ export default function App() {
     );
   };
 
+  const handleSubmitCustomerDeliveryRating = async (
+    params: CustomerDeliveryRatingSubmitPayload
+  ) => {
+    const result = await submitCustomerDeliveryRatingInSupabase(params);
+    setCustomerRatings((prev) => {
+      const filtered = prev.filter(
+        (item) =>
+          !(
+            item.deliveryId === result.rating.deliveryId &&
+            item.courierId === result.rating.courierId
+          )
+      );
+      return [result.rating, ...filtered];
+    });
+
+    if (
+      result.customerId &&
+      result.ratingAvg !== undefined &&
+      result.ratingCount !== undefined
+    ) {
+      setProfiles((prev) =>
+        prev.map((p) =>
+          p.id === result.customerId
+            ? {
+                ...p,
+                ratingAvg: result.ratingAvg,
+                ratingCount: result.ratingCount,
+              }
+            : p
+        )
+      );
+    }
+
+    showToast(
+      `Avaliação de ${result.rating.stars} estrela(s) para ${result.rating.customerName} registrada!`
+    );
+  };
+
   const handleSeedTestData = async () => {
     setIsSeeding(true);
     try {
@@ -3611,6 +3666,7 @@ export default function App() {
                 waitingOrders={courierSafeWaitingOrders}
                 orders={courierSafeOrders}
                 ratings={ratings}
+                customerRatings={customerRatings}
                 activeCourierId={currentUser.id}
                 platformPixKey={platformPixKey}
                 onSelectCourier={setActiveCourierId}
@@ -3633,6 +3689,9 @@ export default function App() {
                   )
                 }
                 onSubmitRating={handleSubmitRating}
+                onSubmitCustomerDeliveryRating={
+                  handleSubmitCustomerDeliveryRating
+                }
               />
             )}
 
@@ -3714,6 +3773,7 @@ export default function App() {
                 profiles={profiles}
                 orders={orders}
                 ratings={ratings}
+                customerRatings={customerRatings}
                 platformPixKey={platformPixKey}
                 isDatabaseEmpty={isDatabaseEmpty}
                 isSeeding={isSeeding}
@@ -3782,6 +3842,7 @@ export default function App() {
                 waitingOrders={courierSafeWaitingOrders}
                 orders={courierSafeOrders}
                 ratings={ratings}
+                customerRatings={customerRatings}
                 activeCourierId={activeCourierId}
                 platformPixKey={platformPixKey}
                 onSelectCourier={setActiveCourierId}
@@ -3804,6 +3865,9 @@ export default function App() {
                   )
                 }
                 onSubmitRating={handleSubmitRating}
+                onSubmitCustomerDeliveryRating={
+                  handleSubmitCustomerDeliveryRating
+                }
               />
             )}
           </>

@@ -252,6 +252,48 @@ export interface Rating {
   createdAt: string;
 }
 
+export interface CustomerDeliveryRating {
+  id: string;
+  deliveryId: string;
+  orderCode?: string;
+  courierId: string;
+  courierName?: string;
+  customerId?: string;
+  customerName: string;
+  customerPhone?: string;
+  customerCpf?: string;
+  stars: number; // 1..5
+  tags: string[];
+  comment?: string;
+  source?: 'supabase' | 'local_fallback';
+  createdAt: string;
+}
+
+export type MutualRatingDirection =
+  | 'courier_to_customer'
+  | 'customer_to_courier'
+  | 'customer_to_store';
+
+export interface MutualDeliveryRating {
+  id: string;
+  deliveryId: string;
+  orderCode?: string;
+  direction: MutualRatingDirection;
+  fromRole: 'entregador' | 'cliente' | 'lojista';
+  fromProfileId?: string;
+  fromName?: string;
+  toRole: 'cliente' | 'entregador' | 'loja';
+  toProfileId?: string;
+  toName: string;
+  toPhone?: string;
+  toCpf?: string;
+  stars: number; // 1..5
+  tags: string[];
+  comment?: string;
+  source?: 'supabase' | 'local_fallback';
+  createdAt: string;
+}
+
 export interface DeliveryStop {
   id: string;
   pickupCode?: string;

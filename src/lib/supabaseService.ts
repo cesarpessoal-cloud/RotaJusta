@@ -6,6 +6,7 @@ import {
   CourierQuickNotice,
   CourierQuickNoticeType,
   CourierStage,
+  CustomerDeliveryRating,
   DeliveryStop,
   FinancialCustodyStatus,
   MerchantStorefrontConfig,
@@ -7064,4 +7065,325 @@ export async function fetchVipWaitlistCountInSupabase(): Promise<number> {
   }
   return count ?? 0;
 }
+
+const AVALIACOES_ENTREGA_LOCAL_STORAGE_KEY =
+  'rotajusta_avaliacoes_entrega_fallback_v1';
+
+function readLocalCustomerDeliveryRatings(): CustomerDeliveryRating[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(AVALIACOES_ENTREGA_LOCAL_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is CustomerDeliveryRating =>
+        Boolean(item && typeof item === 'object' && item.deliveryId && item.stars)
+      )
+      .map((item) => ({
+        ...item,
+        stars: Math.min(5, Math.max(1, Math.round(Number(item.stars) || 5))),
+        tags: Array.isArray(item.tags) ? item.tags.map(String) : [],
+        source: item.source || 'local_fallback',
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalCustomerDeliveryRatings(
+  items: CustomerDeliveryRating[]
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      AVALIACOES_ENTREGA_LOCAL_STORAGE_KEY,
+      JSON.stringify(items.slice(0, 250))
+    );
+  } catch {
+    // Ignora erro de quota do localStorage
+  }
+}
+
+function parseRatingTagsField(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((t) => String(t).trim()).filter(Boolean);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.map((t) => String(t).trim()).filter(Boolean);
+      }
+    } catch {
+      return raw
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean);
+    }
+  }
+  return [];
+}
+
+function normalizeCustomerDeliveryRatingFromRow(
+  row: Record<string, unknown>
+): CustomerDeliveryRating {
+  const rawStars = Number(row.stars ?? row.estrelas ?? row.rating ?? 5);
+  return {
+    id: String(row.id || `av_${Date.now()}`),
+    deliveryId: String(row.delivery_id || row.pedido_id || ''),
+    orderCode: row.order_code ? String(row.order_code) : undefined,
+    courierId: String(row.courier_id || row.entregador_id || ''),
+    courierName: row.courier_name
+      ? String(row.courier_name)
+      : row.entregador_nome
+      ? String(row.entregador_nome)
+      : undefined,
+    customerId:
+      row.customer_id || row.cliente_id || row.buyer_id
+        ? String(row.customer_id || row.cliente_id || row.buyer_id)
+        : undefined,
+    customerName: String(
+      row.customer_name || row.cliente_nome || 'Cliente'
+    ),
+    customerPhone:
+      row.customer_phone || row.cliente_telefone
+        ? String(row.customer_phone || row.cliente_telefone)
+        : undefined,
+    customerCpf:
+      row.customer_cpf || row.cliente_cpf
+        ? String(row.customer_cpf || row.cliente_cpf)
+        : undefined,
+    stars: Math.min(5, Math.max(1, Math.round(rawStars || 5))),
+    tags: parseRatingTagsField(row.tags),
+    comment:
+      row.comment || row.observacao
+        ? String(row.comment || row.observacao)
+        : undefined,
+    source: 'supabase',
+    createdAt: String(row.created_at || new Date().toISOString()),
+  };
+}
+
+function mergeDeduplicatedCustomerRatings(
+  remoteItems: CustomerDeliveryRating[],
+  localItems: CustomerDeliveryRating[]
+): CustomerDeliveryRating[] {
+  const byKey = new Map<string, CustomerDeliveryRating>();
+  for (const item of [...remoteItems, ...localItems]) {
+    if (!item.deliveryId) continue;
+    const key = `${item.deliveryId}::${item.courierId || 'courier'}`;
+    if (!byKey.has(key)) {
+      byKey.set(key, item);
+    }
+  }
+  return Array.from(byKey.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
+export async function fetchCustomerDeliveryRatingsInSupabase(): Promise<
+  CustomerDeliveryRating[]
+> {
+  const localItems = readLocalCustomerDeliveryRatings();
+  try {
+    const { data, error } = await supabase
+      .from('avaliacoes_entrega')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error || !data) {
+      return localItems;
+    }
+
+    const remoteItems = (data as Record<string, unknown>[])
+      .map(normalizeCustomerDeliveryRatingFromRow)
+      .filter((item) => Boolean(item.deliveryId));
+
+    return mergeDeduplicatedCustomerRatings(remoteItems, localItems);
+  } catch {
+    return localItems;
+  }
+}
+
+function extractMissingAvaliacaoColumn(
+  error: { code?: string | null; message?: string | null } | null,
+  candidateKeys: string[]
+): string | null {
+  if (!error) return null;
+  const msg = String(error.message || '');
+  const code = String(error.code || '');
+  if (
+    code !== 'PGRST204' &&
+    code !== '42703' &&
+    !msg.toLowerCase().includes('column')
+  ) {
+    return null;
+  }
+  for (const key of candidateKeys) {
+    if (msg.includes(`'${key}'`) || msg.includes(`"${key}"`) || msg.includes(`.${key}`)) {
+      return key;
+    }
+  }
+  return null;
+}
+
+export async function submitCustomerDeliveryRatingInSupabase(params: {
+  deliveryId: string;
+  orderCode?: string;
+  courierId: string;
+  courierName?: string;
+  customerId?: string;
+  customerName: string;
+  customerPhone?: string;
+  customerCpf?: string;
+  stars: number;
+  tags: string[];
+  comment?: string;
+}): Promise<{
+  rating: CustomerDeliveryRating;
+  customerId?: string;
+  ratingAvg?: number;
+  ratingCount?: number;
+}> {
+  const safeStars = Math.min(5, Math.max(1, Math.round(params.stars)));
+  const cleanTags = Array.from(
+    new Set((params.tags || []).map((t) => String(t).trim()).filter(Boolean))
+  );
+  const cleanComment = params.comment?.trim() || undefined;
+  const nowIso = new Date().toISOString();
+
+  const localRecord: CustomerDeliveryRating = {
+    id: `av_local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    deliveryId: params.deliveryId,
+    orderCode: params.orderCode,
+    courierId: params.courierId,
+    courierName: params.courierName,
+    customerId: params.customerId,
+    customerName: params.customerName || 'Cliente',
+    customerPhone: params.customerPhone,
+    customerCpf: params.customerCpf,
+    stars: safeStars,
+    tags: cleanTags,
+    comment: cleanComment,
+    source: 'local_fallback',
+    createdAt: nowIso,
+  };
+
+  let savedRating: CustomerDeliveryRating | null = null;
+
+  try {
+    const insertPayload: Record<string, unknown> = {
+      delivery_id: params.deliveryId,
+      order_code: params.orderCode || null,
+      courier_id: params.courierId,
+      courier_name: params.courierName || null,
+      customer_id: params.customerId || null,
+      customer_name: params.customerName || 'Cliente',
+      customer_phone: params.customerPhone || null,
+      customer_cpf: params.customerCpf || null,
+      stars: safeStars,
+      tags: cleanTags,
+      comment: cleanComment || null,
+    };
+
+    let insertedRow: Record<string, unknown> | null = null;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const { data, error } = await supabase
+        .from('avaliacoes_entrega')
+        .insert(insertPayload)
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        insertedRow = data as Record<string, unknown>;
+        break;
+      }
+
+      const missingCol = extractMissingAvaliacaoColumn(
+        error,
+        Object.keys(insertPayload)
+      );
+      if (!missingCol) {
+        break;
+      }
+      delete insertPayload[missingCol];
+    }
+
+    if (insertedRow) {
+      savedRating = normalizeCustomerDeliveryRatingFromRow(insertedRow);
+    }
+  } catch {
+    // Fallback local assumirá abaixo sem travar o entregador
+  }
+
+  const currentLocal = readLocalCustomerDeliveryRatings();
+  if (savedRating) {
+    // Garante que uma cópia local antiga da mesma entrega não duplique
+    const filteredLocal = currentLocal.filter(
+      (item) =>
+        !(
+          item.deliveryId === savedRating!.deliveryId &&
+          item.courierId === savedRating!.courierId
+        )
+    );
+    if (filteredLocal.length !== currentLocal.length) {
+      writeLocalCustomerDeliveryRatings(filteredLocal);
+    }
+  } else {
+    const nextLocal = mergeDeduplicatedCustomerRatings([localRecord], currentLocal);
+    writeLocalCustomerDeliveryRatings(nextLocal);
+    savedRating = localRecord;
+  }
+
+  let ratingAvg: number | undefined;
+  let ratingCount: number | undefined;
+
+  if (params.customerId && params.customerId !== params.courierId) {
+    try {
+      const allCustomerRatings = await fetchCustomerDeliveryRatingsInSupabase();
+      const targetCustomerRatings = allCustomerRatings.filter(
+        (item) => item.customerId === params.customerId
+      );
+
+      const { data: mutualRows } = await supabase
+        .from('ratings')
+        .select('stars')
+        .eq('to_profile_id', params.customerId);
+
+      const allStars = [
+        ...targetCustomerRatings.map((item) => item.stars),
+        ...((mutualRows || []) as Array<{ stars: number }>).map((r) =>
+          Number(r.stars || 0)
+        ),
+      ].filter((val) => val >= 1 && val <= 5);
+
+      if (allStars.length > 0) {
+        ratingCount = allStars.length;
+        ratingAvg = Number(
+          (
+            allStars.reduce((acc, s) => acc + s, 0) / allStars.length
+          ).toFixed(2)
+        );
+        await supabase
+          .from('profiles')
+          .update({
+            rating_avg: ratingAvg,
+            rating_count: ratingCount,
+          })
+          .eq('id', params.customerId);
+      }
+    } catch {
+      // Silencioso para nunca impedir a conclusão na rua
+    }
+  }
+
+  return {
+    rating: savedRating,
+    customerId: params.customerId,
+    ratingAvg,
+    ratingCount,
+  };
+}
+
 
