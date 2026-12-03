@@ -186,6 +186,27 @@ function getInitialInviteTokenFromUrl(): string {
 const SESSION_STORAGE_KEY = 'rota_justa_session';
 const LEGACY_SESSION_STORAGE_KEY = 'rotajusta_auth_session_v1';
 
+function clearCheckoutSessionCache(merchantId?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem('rotajusta_catalog_checkout_v1');
+    if (merchantId) {
+      window.sessionStorage.removeItem(
+        `rotajusta_storefront_checkout_v1:${merchantId}`
+      );
+    } else {
+      for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
+        const key = window.sessionStorage.key(i);
+        if (key && key.startsWith('rotajusta_storefront_checkout_v1:')) {
+          window.sessionStorage.removeItem(key);
+        }
+      }
+    }
+  } catch {
+    // Ignora erro de sessionStorage
+  }
+}
+
 interface StoredSessionPayload extends Profile {
   status?: ApprovalStatus;
 }
@@ -1481,6 +1502,7 @@ export default function App() {
   };
 
   const handleOpenStorefront = (merchantId: string, productId?: string) => {
+    clearCheckoutSessionCache(merchantId);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.delete('catalogo');
@@ -1497,6 +1519,7 @@ export default function App() {
 
   const handleOpenEcommerceCatalog = useCallback(
     (initialSelection?: EcommerceCatalogSelection | null) => {
+      clearCheckoutSessionCache();
       if (typeof window !== 'undefined') {
         const url = new URL(window.location.href);
         url.searchParams.delete('loja');
@@ -3033,6 +3056,7 @@ export default function App() {
             }
           }}
           onOpenStorefront={(merchantId, productId) => {
+            clearCheckoutSessionCache(merchantId);
             if (typeof window !== 'undefined') {
               const url = new URL(window.location.href);
               url.searchParams.delete('catalogo');
@@ -3408,6 +3432,13 @@ export default function App() {
                     );
                     return;
                   }
+                  clearCheckoutSessionCache(id);
+                  if (typeof window !== 'undefined') {
+                    const url = new URL(window.location.href);
+                    url.searchParams.delete('compra');
+                    window.history.replaceState({}, '', url.toString());
+                  }
+                  setStorefrontInitialProductId(null);
                   setPreviewStorefrontMerchantId(id);
                 }}
                 onOpenOrderTracking={handleOpenAuthenticatedTracking}
@@ -3587,6 +3618,13 @@ export default function App() {
                     );
                     return;
                   }
+                  clearCheckoutSessionCache(id);
+                  if (typeof window !== 'undefined') {
+                    const url = new URL(window.location.href);
+                    url.searchParams.delete('compra');
+                    window.history.replaceState({}, '', url.toString());
+                  }
+                  setStorefrontInitialProductId(null);
                   setPreviewStorefrontMerchantId(id);
                 }}
                 onOpenOrderTracking={handleOpenAuthenticatedTracking}

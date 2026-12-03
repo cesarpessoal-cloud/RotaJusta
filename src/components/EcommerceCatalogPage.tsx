@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -136,7 +136,7 @@ export function EcommerceCatalogPage({
   const [isLoadingAvailability, setIsLoadingAvailability] = useState(true);
 
   const initialCartSnapshot = useMemo(() => {
-    if (typeof window === 'undefined') return null;
+    if (typeof window === 'undefined' || initialSelection) return null;
     try {
       const raw = window.sessionStorage.getItem('rotajusta_catalog_cart_v1');
       if (!raw) return null;
@@ -148,7 +148,7 @@ export function EcommerceCatalogPage({
     } catch {
       return null;
     }
-  }, []);
+  }, [initialSelection]);
 
   // Integrated Cart & Checkout
   const [cartMerchantId, setCartMerchantId] = useState<string | null>(
@@ -272,41 +272,50 @@ export function EcommerceCatalogPage({
     window.history.replaceState({}, '', url.toString());
   }, []);
 
+  const onOrderUpdatedRef = useRef(onOrderUpdated);
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
+    onOrderUpdatedRef.current = onOrderUpdated;
+  }, [onOrderUpdated]);
+
+  useEffect(() => {
     let active = true;
     const urlOrderId =
       typeof window !== 'undefined'
         ? new URLSearchParams(window.location.search).get('compra')?.trim() || ''
         : '';
-    let storedOrderId = '';
-    if (!urlOrderId && typeof window !== 'undefined') {
+
+    if (initialSelection || !urlOrderId) {
+      setCreatedOrder(null);
+      setCreatedOrderStore(null);
+      setPixActionError('');
       try {
-        const raw = window.sessionStorage.getItem(CATALOG_CHECKOUT_STORAGE_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw) as { orderId?: string };
-          storedOrderId = (parsed?.orderId || '').trim();
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.removeItem(CATALOG_CHECKOUT_STORAGE_KEY);
         }
       } catch {
-        storedOrderId = '';
+        // Ignora erro de sessionStorage
       }
+      if (initialSelection && urlOrderId) {
+        syncCatalogOrderUrlAndStorage(null);
+      }
+      return;
     }
-    const targetOrderId = urlOrderId || storedOrderId;
-    if (!targetOrderId) return;
 
-    void fetchDeliveryByIdWithStops(targetOrderId)
+    if (!isSupabaseConfigured) return;
+
+    void fetchDeliveryByIdWithStops(urlOrderId)
       .then((fresh) => {
         if (!active || !fresh) return;
         setCreatedOrder(fresh);
         syncCatalogOrderUrlAndStorage(fresh.id);
-        onOrderUpdated?.(fresh);
+        onOrderUpdatedRef.current?.(fresh);
       })
       .catch(() => {});
 
     return () => {
       active = false;
     };
-  }, [syncCatalogOrderUrlAndStorage, onOrderUpdated]);
+  }, [initialSelection, syncCatalogOrderUrlAndStorage]);
 
   useEffect(() => {
     if (!createdOrder?.id || createdOrderStore || storefronts.length === 0) {
@@ -452,6 +461,7 @@ export function EcommerceCatalogPage({
     setCreatedOrder(null);
     setCreatedOrderStore(null);
     setPixActionError('');
+    setDeliveryNote('');
     syncCatalogOrderUrlAndStorage(null);
     setPendingStoreSwitch(null);
     setCheckoutError('');
@@ -464,7 +474,7 @@ export function EcommerceCatalogPage({
       },
     });
     onClearInitialSelection?.();
-  }, [initialSelection, onClearInitialSelection]);
+  }, [initialSelection, onClearInitialSelection, syncCatalogOrderUrlAndStorage]);
 
   // Dynamic segment/category chips: standard presets + any custom segment found in active stores or products
   const segmentFilterOptions = useMemo(() => {
@@ -710,8 +720,12 @@ export function EcommerceCatalogPage({
     store: PublicActiveStorefrontListing,
     product: StoreProduct
   ) => {
+    const wasShowingReceipt = Boolean(createdOrder);
     setCheckoutError('');
     setPixActionError('');
+    if (wasShowingReceipt) {
+      setDeliveryNote('');
+    }
     setCreatedOrder(null);
     setCreatedOrderStore(null);
     syncCatalogOrderUrlAndStorage(null);
@@ -1807,6 +1821,12 @@ export function EcommerceCatalogPage({
                             setCreatedOrder(null);
                             setCreatedOrderStore(null);
                             setPixActionError('');
+                            setCheckoutError('');
+                            setDeliveryNote('');
+                            setPendingStoreSwitch(null);
+                            setCart({});
+                            setCartMerchantId(null);
+                            setCartSeedStore(null);
                             syncCatalogOrderUrlAndStorage(null);
                           }}
                           className="min-h-[38px] w-full rounded-xl border border-zinc-300 bg-white px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-50"

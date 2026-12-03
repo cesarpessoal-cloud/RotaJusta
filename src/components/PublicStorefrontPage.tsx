@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -125,6 +125,7 @@ export function PublicStorefrontPage({
   const [vehicleFilter, setVehicleFilter] = useState<'Todos' | VehicleType>('Todos');
   const [cart, setCart] = useState<Record<string, CartEntry>>(() => {
     if (typeof window === 'undefined') return {};
+    if (initialProductId) return {};
     try {
       const raw = window.sessionStorage.getItem(
         `rotajusta_storefront_cart_v1:${merchantId}`
@@ -264,42 +265,56 @@ export function PublicStorefrontPage({
     [checkoutStorageKey]
   );
 
+  const lastAppliedInitialSelectionRef = useRef<string | null>(null);
+  const onOrderUpdatedRef = useRef(onOrderUpdated);
   useEffect(() => {
-    if (!isSupabaseConfigured) return;
+    onOrderUpdatedRef.current = onOrderUpdated;
+  }, [onOrderUpdated]);
+
+  useEffect(() => {
     let active = true;
     const urlOrderId =
       typeof window !== 'undefined'
         ? new URLSearchParams(window.location.search).get('compra')?.trim() || ''
         : '';
-    let storedOrderId = '';
-    if (!urlOrderId && typeof window !== 'undefined') {
+
+    if (initialProductId || !urlOrderId) {
+      setCreatedOrder(null);
+      setPixActionError('');
       try {
-        const raw = window.sessionStorage.getItem(checkoutStorageKey);
-        if (raw) {
-          const parsed = JSON.parse(raw) as { orderId?: string };
-          storedOrderId = (parsed?.orderId || '').trim();
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.removeItem(checkoutStorageKey);
         }
       } catch {
-        storedOrderId = '';
+        // Ignora erro de sessionStorage
       }
+      if (initialProductId && urlOrderId) {
+        syncCreatedOrderUrlAndStorage(null);
+      }
+      return;
     }
-    const targetOrderId = urlOrderId || storedOrderId;
-    if (!targetOrderId) return;
 
-    void fetchDeliveryByIdWithStops(targetOrderId)
+    if (!isSupabaseConfigured) return;
+
+    void fetchDeliveryByIdWithStops(urlOrderId)
       .then((fresh) => {
         if (!active || !fresh) return;
         if (fresh.merchantId && fresh.merchantId !== merchantId) return;
         setCreatedOrder(fresh);
         syncCreatedOrderUrlAndStorage(fresh.id);
-        onOrderUpdated?.(fresh);
+        onOrderUpdatedRef.current?.(fresh);
       })
       .catch(() => {});
 
     return () => {
       active = false;
     };
-  }, [merchantId, checkoutStorageKey, syncCreatedOrderUrlAndStorage, onOrderUpdated]);
+  }, [
+    merchantId,
+    initialProductId,
+    checkoutStorageKey,
+    syncCreatedOrderUrlAndStorage,
+  ]);
 
   useEffect(() => {
     if (!createdOrder?.id || !isSupabaseConfigured) return;
@@ -422,29 +437,6 @@ export function PublicStorefrontPage({
           setStoreData(null);
         } else {
           setStoreData(res);
-          if (initialProductId) {
-            const matchedProduct = res.storefront.products.find(
-              (p) => p.active && p.id === initialProductId
-            );
-            if (matchedProduct) {
-              setCart((prev) =>
-                prev[matchedProduct.id]
-                  ? prev
-                  : {
-                      ...prev,
-                      [matchedProduct.id]: {
-                        product: matchedProduct,
-                        quantity: 1,
-                      },
-                    }
-              );
-              window.setTimeout(() => {
-                document
-                  .getElementById('vitrine-checkout')
-                  ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }, 220);
-            }
-          }
         }
       } catch (err) {
         if (!active) return;
@@ -463,6 +455,40 @@ export function PublicStorefrontPage({
       active = false;
     };
   }, [merchantId]);
+
+  useEffect(() => {
+    if (!initialProductId) {
+      lastAppliedInitialSelectionRef.current = null;
+      return;
+    }
+    if (!storeData) return;
+
+    const selectionKey = `${merchantId}:${initialProductId}`;
+    if (lastAppliedInitialSelectionRef.current === selectionKey) return;
+
+    const matchedProduct = storeData.storefront.products.find(
+      (p) => p.active && p.id === initialProductId
+    );
+    if (!matchedProduct) return;
+
+    lastAppliedInitialSelectionRef.current = selectionKey;
+    setCreatedOrder(null);
+    setPixActionError('');
+    setCheckoutError('');
+    setDeliveryNote('');
+    syncCreatedOrderUrlAndStorage(null);
+    setCart({
+      [matchedProduct.id]: {
+        product: matchedProduct,
+        quantity: 1,
+      },
+    });
+    window.setTimeout(() => {
+      document
+        .getElementById('vitrine-checkout')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 220);
+  }, [merchantId, initialProductId, storeData, syncCreatedOrderUrlAndStorage]);
 
   const activeProducts = useMemo(() => {
     if (!storeData) return [];
@@ -659,6 +685,9 @@ export function PublicStorefrontPage({
 
   const handleAddToCart = (product: StoreProduct) => {
     setCheckoutError('');
+    setPixActionError('');
+    setCreatedOrder(null);
+    syncCreatedOrderUrlAndStorage(null);
     setCart((prev) => {
       const existing = prev[product.id];
       return {
@@ -1403,6 +1432,9 @@ export function PublicStorefrontPage({
                       onClick={() => {
                         setCreatedOrder(null);
                         setPixActionError('');
+                        setCheckoutError('');
+                        setDeliveryNote('');
+                        setCart({});
                         syncCreatedOrderUrlAndStorage(null);
                       }}
                       className="min-h-[44px] rounded-lg border border-zinc-300 bg-white px-4 py-2.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 whitespace-nowrap"
