@@ -505,27 +505,6 @@ export function DeliveryLabelPrintModal({
               </section>
             )}
 
-            {/* 4-Digit Delivery Confirmation Code */}
-            {order.confirmationCode && (
-              <section className="border-b-2 border-dashed border-zinc-900 py-3">
-                <div className="rounded border-2 border-zinc-950 bg-zinc-50 p-2.5 text-center space-y-0.5">
-                  <p className="text-[10px] font-extrabold uppercase tracking-widest text-zinc-800">
-                    Código de Confirmação de Entrega
-                  </p>
-                  <p
-                    className={`font-mono font-black tracking-[0.28em] text-zinc-950 tabular-nums ${
-                      printFormat === '80mm' ? 'text-2xl' : 'text-3xl'
-                    }`}
-                  >
-                    {order.confirmationCode}
-                  </p>
-                  <p className="text-[10px] text-zinc-700">
-                    Solicitar ao destinatário somente no ato do recebimento.
-                  </p>
-                </div>
-              </section>
-            )}
-
             {/* Financial Status Highlight */}
             <section className="border-b-2 border-dashed border-zinc-900 py-3">
               {isPaid ? (
