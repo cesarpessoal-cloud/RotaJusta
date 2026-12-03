@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   ArrowUpRight,
   BellRing,
@@ -16,6 +17,7 @@ import {
   Printer,
   QrCode,
   Search,
+  Share2,
   ShieldCheck,
   ShoppingBag,
 } from 'lucide-react';
@@ -42,6 +44,8 @@ import {
 } from '../utils/pricing';
 import {
   buildMerchantShareWhatsAppMessage,
+  buildThirdPartyShareUrl,
+  buildThirdPartyShareWhatsAppMessage,
   buildTrackingUrl,
   buildWhatsAppUrl,
   extractBrPhoneDigits,
@@ -158,6 +162,28 @@ export function MerchantOrdersListSection({
   onOpenPhotoModal,
   onSubmitRating,
 }: MerchantOrdersListSectionProps) {
+  const [openShareOrderIds, setOpenShareOrderIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [copiedShareOrderId, setCopiedShareOrderId] = useState<string | null>(
+    null
+  );
+
+  const handleCopyThirdPartyShareLink = async (
+    orderId: string,
+    shareUrl: string
+  ) => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedShareOrderId(orderId);
+      window.setTimeout(() => {
+        setCopiedShareOrderId((prev) => (prev === orderId ? null : prev));
+      }, 2600);
+    } catch {
+      // Fallback silencioso caso clipboard esteja bloqueado
+    }
+  };
+
   return (
     <section
       id={sectionId}
@@ -318,6 +344,7 @@ export function MerchantOrdersListSection({
                     order.buyerPhone || order.storefrontOrder?.customerPhone,
                     scopedUserPhone
                   )));
+            const canShareThirdPartyTracking = isBuyerPurchase || isPfAccount;
             const realTimeStageLabel = getRealTimeStageLabel(order);
             const isAwaitingStorefrontPix =
               Boolean(order.storefrontOrder) &&
@@ -671,6 +698,22 @@ export function MerchantOrdersListSection({
                       <PaymentStatusBadge status={order.paymentStatus} compact />
                     )}
 
+                    {isInProgress && canShareThirdPartyTracking && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenShareOrderIds((prev) => ({
+                            ...prev,
+                            [order.id]: !prev[order.id],
+                          }))
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap"
+                      >
+                        <Share2 className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                        <span>Compartilhar Acompanhamento / Código</span>
+                      </button>
+                    )}
+
                     {!isBuyerPurchase && (
                       <button
                         type="button"
@@ -700,6 +743,86 @@ export function MerchantOrdersListSection({
                     </button>
                   </div>
                 </div>
+
+                {isInProgress &&
+                  canShareThirdPartyTracking &&
+                  openShareOrderIds[order.id] &&
+                  (() => {
+                    const thirdPartyShareUrl = buildThirdPartyShareUrl(order.code);
+                    const thirdPartyWhatsAppHref = buildWhatsAppUrl({
+                      message: buildThirdPartyShareWhatsAppMessage({
+                        orderCode: order.code,
+                        confirmationCode: order.confirmationCode,
+                        statusLabel: realTimeStageLabel || order.status,
+                        courierName: order.assignedCourierName,
+                        shareUrl: thirdPartyShareUrl,
+                      }),
+                    });
+                    const isShareCopied = copiedShareOrderId === order.id;
+                    return (
+                      <div className="mt-3 rounded-xl border border-emerald-300 bg-white p-3.5 space-y-2.5 shadow-2xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="space-y-0.5">
+                            <p className="text-xs font-bold text-emerald-950">
+                              Compartilhar Acompanhamento e Código com Recebedor ({order.code})
+                            </p>
+                            <p className="text-[11px] text-zinc-600">
+                              Quem for receber no endereço pode abrir este link sem login para ver o status ao vivo, o nome do entregador e o código de 4 dígitos.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyThirdPartyShareLink(
+                                order.id,
+                                thirdPartyShareUrl
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-zinc-50 px-3 py-2 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 whitespace-nowrap"
+                          >
+                            {isShareCopied ? (
+                              <>
+                                <Check
+                                  className="h-3.5 w-3.5 text-emerald-600"
+                                  aria-hidden="true"
+                                />
+                                <span>Link Copiado!</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Copiar Link</span>
+                              </>
+                            )}
+                          </button>
+
+                          <a
+                            href={thirdPartyWhatsAppHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-green-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-green-700 whitespace-nowrap"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Abrir no WhatsApp</span>
+                            <ExternalLink className="h-3 w-3 opacity-80" aria-hidden="true" />
+                          </a>
+
+                          <a
+                            href={thirdPartyShareUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Visualizar Página Pública</span>
+                          </a>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                 {/* Expanded Secondary Details */}
                 {isExpanded && (
@@ -995,6 +1118,30 @@ export function MerchantOrdersListSection({
                                     />
                                     <span>WhatsApp ({order.code})</span>
                                   </a>
+                                )}
+                                {canShareThirdPartyTracking && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleCopyThirdPartyShareLink(
+                                        order.id,
+                                        buildThirdPartyShareUrl(order.code)
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap"
+                                  >
+                                    {copiedShareOrderId === order.id ? (
+                                      <>
+                                        <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                                        <span>Link Copiado!</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                        <span>Compartilhar Acompanhamento / Código</span>
+                                      </>
+                                    )}
+                                  </button>
                                 )}
                                 <a
                                   href={orderTrackingUrl}

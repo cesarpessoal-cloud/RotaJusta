@@ -789,7 +789,7 @@ export function CourierBoard({
               </button>
               {activeCourier.isOnline && (
                 <p className="text-[11px] font-medium text-emerald-700 px-1">
-                  Áudio desbloqueado · Escuta em tempo real + verificação a cada 5s
+                  Tela ativa (Wake Lock) · Áudio no máximo (loop) + vibração e radar a cada 5s
                 </p>
               )}
             </div>

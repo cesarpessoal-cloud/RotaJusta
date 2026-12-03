@@ -207,6 +207,7 @@ export interface Profile {
   asaasWalletId?: string;
   neighborhood: string;
   address?: string;
+  cep?: string;
   twoFactorEnabled?: boolean;
   avatarUrl?: string;
   vehicleType?: VehicleType;

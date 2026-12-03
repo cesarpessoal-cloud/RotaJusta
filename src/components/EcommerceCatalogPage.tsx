@@ -199,14 +199,35 @@ export function EcommerceCatalogPage({
   const [customerAuthError, setCustomerAuthError] = useState('');
   const [deliveryNote, setDeliveryNote] = useState('');
   const paymentMethod: PixPaymentMethod = 'pix_plataforma';
+  const buildAddressFromProfile = useCallback(
+    (profile: Profile): StructuredAddressValue => {
+      const parsed = parseFullAddressLine(
+        profile.address || '',
+        profile.neighborhood && profile.neighborhood !== 'Porto Alegre'
+          ? profile.neighborhood
+          : 'Centro Histórico'
+      );
+      return {
+        ...parsed,
+        cep: profile.cep?.trim() || parsed.cep || '',
+      };
+    },
+    []
+  );
+
+  const [isUsingCustomAddress, setIsUsingCustomAddress] = useState(false);
   const [destAddr, setDestAddr] = useState<StructuredAddressValue>(() => {
     if (currentUser?.address && currentUser.address.trim()) {
-      return parseFullAddressLine(
+      const parsed = parseFullAddressLine(
         currentUser.address,
         currentUser.neighborhood && currentUser.neighborhood !== 'Porto Alegre'
           ? currentUser.neighborhood
           : 'Centro Histórico'
       );
+      return {
+        ...parsed,
+        cep: currentUser.cep?.trim() || parsed.cep || '',
+      };
     }
     return {
       cep: '',
@@ -383,20 +404,12 @@ export function EcommerceCatalogPage({
       );
       return digits.length === 11 ? formatCpfMask(digits) : prev;
     });
-    if (currentUser.address && currentUser.address.trim()) {
+    if (!isUsingCustomAddress && currentUser.address && currentUser.address.trim()) {
       setDestAddr((prev) =>
-        prev.street.trim()
-          ? prev
-          : parseFullAddressLine(
-              currentUser.address!,
-              currentUser.neighborhood &&
-                currentUser.neighborhood !== 'Porto Alegre'
-                ? currentUser.neighborhood
-                : 'Centro Histórico'
-            )
+        prev.street.trim() ? prev : buildAddressFromProfile(currentUser)
       );
     }
-  }, [currentUser]);
+  }, [currentUser, isUsingCustomAddress, buildAddressFromProfile]);
 
   const loadCatalog = useCallback(async () => {
     if (!isSupabaseConfigured) {
@@ -828,14 +841,8 @@ export function EcommerceCatalogPage({
         setCustomerCpf(formatCpfMask(docDigits));
       }
       if (profile.address && profile.address.trim()) {
-        setDestAddr(
-          parseFullAddressLine(
-            profile.address,
-            profile.neighborhood && profile.neighborhood !== 'Porto Alegre'
-              ? profile.neighborhood
-              : 'Centro Histórico'
-          )
-        );
+        setIsUsingCustomAddress(false);
+        setDestAddr(buildAddressFromProfile(profile));
       }
       setLoginPin('');
       onCustomerAuthenticated?.(profile);
@@ -2260,7 +2267,48 @@ export function EcommerceCatalogPage({
                       </div>
                     )}
 
-                    <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3">
+                    <div className="rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 space-y-2.5">
+                      {authCustomer && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-2.5 py-2 text-[11px]">
+                          <span className="font-semibold text-zinc-700">
+                            {isUsingCustomAddress
+                              ? 'Outro endereço (apenas este pedido — seu cadastro não muda)'
+                              : authCustomer.address?.trim()
+                              ? 'Usando seu endereço cadastrado'
+                              : 'Informe o endereço de entrega'}
+                          </span>
+                          {!isUsingCustomAddress ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsUsingCustomAddress(true);
+                                setDestAddr({
+                                  cep: '',
+                                  street: '',
+                                  number: '',
+                                  complement: '',
+                                  neighborhood: 'Centro Histórico',
+                                  cityUf: 'Porto Alegre / RS',
+                                });
+                              }}
+                              className="font-bold text-emerald-700 hover:underline whitespace-nowrap"
+                            >
+                              Entregar em outro endereço
+                            </button>
+                          ) : authCustomer.address?.trim() ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIsUsingCustomAddress(false);
+                                setDestAddr(buildAddressFromProfile(authCustomer));
+                              }}
+                              className="font-bold text-emerald-700 hover:underline whitespace-nowrap"
+                            >
+                              Usar meu endereço cadastrado
+                            </button>
+                          ) : null}
+                        </div>
+                      )}
                       <AddressAutocompleteFields
                         idPrefix="catalog-cart-dest"
                         sectionLabel="CEP / Endereço Completo de Entrega *"

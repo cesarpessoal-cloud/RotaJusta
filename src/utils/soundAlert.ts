@@ -2,6 +2,12 @@ import { Order } from '../types';
 import { formatBRL } from './pricing';
 
 let sharedAudioContext: AudioContext | null = null;
+let continuousAlarmTimerId: number | null = null;
+let isContinuousAlarmRunning = false;
+let activeWakeLockSentinel: WakeLockSentinel | null = null;
+let activeOfferNotification: Notification | null = null;
+
+export const STRONG_OFFER_VIBRATION_PATTERN = [500, 200, 500, 200, 800];
 
 function getAudioContextClass(): typeof AudioContext | undefined {
   if (typeof window === 'undefined') return undefined;
@@ -52,6 +58,51 @@ export async function unlockAudioEngine(): Promise<boolean> {
 }
 
 /**
+ * Ativa a Screen Wake Lock API (navigator.wakeLock.request('screen'))
+ * para impedir que a tela do celular apague enquanto o entregador estiver Online.
+ */
+export async function requestScreenWakeLock(): Promise<boolean> {
+  if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) {
+    return false;
+  }
+  try {
+    if (activeWakeLockSentinel && !activeWakeLockSentinel.released) {
+      return true;
+    }
+    const sentinel = await navigator.wakeLock.request('screen');
+    activeWakeLockSentinel = sentinel;
+    sentinel.addEventListener('release', () => {
+      if (activeWakeLockSentinel === sentinel) {
+        activeWakeLockSentinel = null;
+      }
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Libera a trava de tela ativa (Wake Lock) quando o entregador fica Offline ou sai do app.
+ */
+export async function releaseScreenWakeLock(): Promise<void> {
+  if (!activeWakeLockSentinel) return;
+  const sentinel = activeWakeLockSentinel;
+  activeWakeLockSentinel = null;
+  try {
+    if (!sentinel.released) {
+      await sentinel.release();
+    }
+  } catch {
+    // Ignorar caso já tenha sido liberada pelo navegador
+  }
+}
+
+export function hasActiveScreenWakeLock(): boolean {
+  return Boolean(activeWakeLockSentinel && !activeWakeLockSentinel.released);
+}
+
+/**
  * Toque discreto de confirmação ("Radar ativado") executado imediatamente
  * ao clicar em "Ficar Online / Disponível", garantindo o desbloqueio do áudio.
  */
@@ -71,7 +122,7 @@ export async function playRadarActivatedChime(): Promise<void> {
       osc.frequency.setValueAtTime(freq, now + offset);
 
       gain.gain.setValueAtTime(0.0001, now + offset);
-      gain.gain.exponentialRampToValueAtTime(0.16, now + offset + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.22, now + offset + 0.018);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + duration);
 
       osc.connect(gain);
@@ -90,21 +141,31 @@ export async function playRadarActivatedChime(): Promise<void> {
 }
 
 /**
- * Aciona vibração no celular ([300, 150, 300]) ao detectar nova oferta.
+ * Aciona vibração forte no celular ([500, 200, 500, 200, 800]) ao detectar nova oferta.
  */
 export function triggerOfferVibration(): void {
   if (typeof navigator === 'undefined') return;
   if (typeof navigator.vibrate !== 'function') return;
   try {
-    navigator.vibrate([300, 150, 300]);
+    navigator.vibrate(STRONG_OFFER_VIBRATION_PATTERN);
   } catch {
     // Ignora caso o dispositivo/navegador não suporte vibração
   }
 }
 
+export function stopOfferVibration(): void {
+  if (typeof navigator === 'undefined') return;
+  if (typeof navigator.vibrate !== 'function') return;
+  try {
+    navigator.vibrate(0);
+  } catch {
+    // Ignora caso não suporte vibração
+  }
+}
+
 /**
- * Alerta sonoro claro e repetitivo de nova corrida:
- * 3 bipes agudos nítidos via Web Audio API (100% local, sem arquivo MP3 externo).
+ * Alerta sonoro forte e nítido de nova corrida no volume máximo permitido (gain = 1.0):
+ * 3 bipes agudos penetrantes via Web Audio API (100% local, sem arquivo MP3 externo).
  */
 export async function playTripleBeepOfferAlert(): Promise<void> {
   try {
@@ -116,7 +177,7 @@ export async function playTripleBeepOfferAlert(): Promise<void> {
 
     const now = ctx.currentTime;
 
-    const scheduleSharpBeep = (
+    const scheduleMaxGainBeep = (
       freq: number,
       startOffset: number,
       duration: number
@@ -126,17 +187,18 @@ export async function playTripleBeepOfferAlert(): Promise<void> {
       const masterGain = ctx.createGain();
       const overtoneGain = ctx.createGain();
 
-      primaryOsc.type = 'triangle';
+      primaryOsc.type = 'sawtooth';
       primaryOsc.frequency.setValueAtTime(freq, now + startOffset);
 
-      overtoneOsc.type = 'sine';
+      overtoneOsc.type = 'square';
       overtoneOsc.frequency.setValueAtTime(freq * 1.5, now + startOffset);
 
-      overtoneGain.gain.setValueAtTime(0.24, now + startOffset);
+      overtoneGain.gain.setValueAtTime(0.45, now + startOffset);
 
-      masterGain.gain.setValueAtTime(0.0001, now + startOffset);
-      masterGain.gain.exponentialRampToValueAtTime(0.38, now + startOffset + 0.015);
-      masterGain.gain.setValueAtTime(0.34, now + startOffset + duration - 0.03);
+      // Volume máximo permitido pelo navegador (gain = 1.0)
+      masterGain.gain.setValueAtTime(0.001, now + startOffset);
+      masterGain.gain.linearRampToValueAtTime(1.0, now + startOffset + 0.012);
+      masterGain.gain.setValueAtTime(1.0, now + startOffset + duration - 0.025);
       masterGain.gain.exponentialRampToValueAtTime(
         0.0001,
         now + startOffset + duration
@@ -153,12 +215,51 @@ export async function playTripleBeepOfferAlert(): Promise<void> {
       overtoneOsc.stop(now + startOffset + duration + 0.02);
     };
 
-    // 3 bipes agudos e repetitivos (C6 -> E6 -> G6)
-    scheduleSharpBeep(1046.5, 0, 0.16);
-    scheduleSharpBeep(1318.51, 0.24, 0.16);
-    scheduleSharpBeep(1567.98, 0.48, 0.24);
+    // 3 bipes agudos e penetrantes (C6 -> E6 -> G6) em gain = 1.0
+    scheduleMaxGainBeep(1046.5, 0, 0.22);
+    scheduleMaxGainBeep(1318.51, 0.28, 0.22);
+    scheduleMaxGainBeep(1567.98, 0.56, 0.34);
   } catch {
     // Silencioso caso o navegador bloqueie antes da interação
+  }
+}
+
+/**
+ * Inicia alarme sonoro contínuo em loop (gain = 1.0) combinado com vibração forte
+ * ([500, 200, 500, 200, 800]) até que o entregador aceite ou recuse a oferta.
+ */
+export function startContinuousOfferAlarm(): void {
+  if (typeof window === 'undefined') return;
+  stopContinuousOfferAlarm();
+  isContinuousAlarmRunning = true;
+
+  const triggerCycle = () => {
+    if (!isContinuousAlarmRunning) return;
+    triggerOfferVibration();
+    void playTripleBeepOfferAlert();
+  };
+
+  triggerCycle();
+  continuousAlarmTimerId = window.setInterval(triggerCycle, 2200);
+}
+
+/**
+ * Interrompe imediatamente o loop de alarme sonoro, vibração e fecha notificação aberta.
+ */
+export function stopContinuousOfferAlarm(): void {
+  isContinuousAlarmRunning = false;
+  if (typeof window !== 'undefined' && continuousAlarmTimerId !== null) {
+    window.clearInterval(continuousAlarmTimerId);
+    continuousAlarmTimerId = null;
+  }
+  stopOfferVibration();
+  if (activeOfferNotification) {
+    try {
+      activeOfferNotification.close();
+    } catch {
+      // Ignorar caso já tenha sido fechada
+    }
+    activeOfferNotification = null;
   }
 }
 
@@ -228,8 +329,8 @@ export function speakRotaJustaOffer(
 }
 
 /**
- * Dispara alerta completo 100% via Web Audio API (3 bipes agudos sem depender
- * de arquivo MP3 externo), opcionalmente seguido de anúncio por voz em pt-BR.
+ * Dispara alerta completo 100% via Web Audio API (3 bipes em gain = 1.0),
+ * opcionalmente seguido de anúncio por voz em pt-BR.
  */
 export async function playRotaJustaAlert(
   customSpokenText?: string,
@@ -241,7 +342,7 @@ export async function playRotaJustaAlert(
   if (!options?.skipSpeech && customSpokenText) {
     window.setTimeout(() => {
       speakRotaJustaOffer(customSpokenText);
-    }, 780);
+    }, 950);
   }
 }
 
@@ -276,21 +377,40 @@ export function showBrowserDeliveryNotification(order: Order): void {
   const distanceText =
     order.distanceKm !== undefined ? ` • ${order.distanceKm} km` : '';
 
+  const title = `NOVA OFERTA DE CORRIDA DISPONÍVEL! (${order.code})`;
+  const options: NotificationOptions & {
+    vibrate?: number[];
+    renotify?: boolean;
+  } = {
+    body: `${typeLabel}${distanceText} • ${order.pickupNeighborhood} → ${order.destinationNeighborhood} • ${formatBRL(order.basePayout)}`,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
+    tag: `rotajusta-offer-${order.id}`,
+    requireInteraction: true,
+    vibrate: STRONG_OFFER_VIBRATION_PATTERN,
+    renotify: true,
+  };
+
   try {
-    const notification = new Notification(
-      `NOVA OFERTA DE CORRIDA DISPONÍVEL! (${order.code})`,
-      {
-        body: `${typeLabel}${distanceText} • ${order.pickupNeighborhood} → ${order.destinationNeighborhood} • ${formatBRL(order.basePayout)}`,
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
-        tag: `rotajusta-offer-${order.id}`,
-      }
-    );
+    const notification = new Notification(title, options);
+    activeOfferNotification = notification;
     notification.onclick = () => {
       window.focus();
       notification.close();
     };
+    notification.onclose = () => {
+      if (activeOfferNotification === notification) {
+        activeOfferNotification = null;
+      }
+    };
+    return;
   } catch {
-    // Ignorar caso o ambiente iframe não permita Notification direta
+    // Em alguns PWAs Android (Chrome), Notification() direto falha e requer ServiceWorkerRegistration.showNotification
+  }
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    void navigator.serviceWorker.ready
+      .then((registration) => registration.showNotification(title, options))
+      .catch(() => {});
   }
 }

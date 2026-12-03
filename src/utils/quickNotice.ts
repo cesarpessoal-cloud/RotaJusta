@@ -206,6 +206,43 @@ export function buildTrackingUrl(orderCodeOrId: string): string {
   return `${window.location.origin}/?rastreio=${encodeURIComponent(cleanCode)}`;
 }
 
+export function buildThirdPartyShareUrl(orderCodeOrId: string): string {
+  const cleanCode = String(orderCodeOrId || '')
+    .trim()
+    .replace(/^#/, '');
+  if (typeof window === 'undefined') {
+    return `/acompanhar/${encodeURIComponent(cleanCode)}`;
+  }
+  return `${window.location.origin}/acompanhar/${encodeURIComponent(cleanCode)}`;
+}
+
+export function buildThirdPartyShareWhatsAppMessage(params: {
+  orderCode: string;
+  confirmationCode?: string;
+  statusLabel: string;
+  courierName?: string;
+  shareUrl: string;
+}): string {
+  const { orderCode, confirmationCode, statusLabel, courierName, shareUrl } =
+    params;
+
+  const lines = [
+    `Olá! Compartilhei o acompanhamento da entrega ${orderCode} (RotaJusta) com você.`,
+    `Status atual: ${statusLabel}`,
+    courierName ? `Entregador: ${courierName}` : '',
+    confirmationCode
+      ? `Código de confirmação (4 dígitos) para informar somente ao receber o pedido: ${confirmationCode}`
+      : '',
+    '',
+    `Acompanhe ao vivo e veja o código aqui: ${shareUrl}`,
+  ].filter((line, idx, arr) => {
+    if (line === '' && arr[idx - 1] === '') return false;
+    return line !== '' || idx === 4;
+  });
+
+  return lines.join('\n');
+}
+
 export function extractBrPhoneDigits(raw?: string | null): string | null {
   if (!raw) return null;
   const phoneCandidateMatch = raw.match(

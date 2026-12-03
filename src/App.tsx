@@ -29,6 +29,7 @@ import { MerchantPanel } from './components/MerchantPanel';
 import { MyAccountModal } from './components/MyAccountModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PublicStorefrontPage } from './components/PublicStorefrontPage';
+import { PublicThirdPartyTrackingPage } from './components/PublicThirdPartyTrackingPage';
 import { PublicTrackingPage } from './components/PublicTrackingPage';
 import { RotaJustaLogo } from './components/RotaJustaLogo';
 import { VipInviteCompletionModal } from './components/VipInviteCompletionModal';
@@ -113,8 +114,12 @@ import {
   playDiscreteQuickNoticeChime,
   playRadarActivatedChime,
   playRotaJustaAlert,
+  releaseScreenWakeLock,
   requestBrowserNotificationPermission,
+  requestScreenWakeLock,
   showBrowserDeliveryNotification,
+  startContinuousOfferAlarm,
+  stopContinuousOfferAlarm,
   triggerOfferVibration,
   unlockAudioEngine,
 } from './utils/soundAlert';
@@ -163,6 +168,32 @@ function getInitialTrackingCodeFromUrl(): string {
   if (typeof window === 'undefined') return '';
   const params = new URLSearchParams(window.location.search);
   return (params.get('rastreio') || params.get('pedido') || '').trim();
+}
+
+function getInitialThirdPartyTrackingRouteFromUrl(): {
+  active: boolean;
+  code: string;
+} {
+  if (typeof window === 'undefined') return { active: false, code: '' };
+  const pathMatch = window.location.pathname.match(
+    /^\/acompanhar(?:\/([^/?#]*))?\/?$/i
+  );
+  if (pathMatch) {
+    const raw = pathMatch[1] || '';
+    try {
+      return { active: true, code: decodeURIComponent(raw).trim() };
+    } catch {
+      return { active: true, code: raw.trim() };
+    }
+  }
+  const params = new URLSearchParams(window.location.search);
+  if (params.has('acompanhar')) {
+    return {
+      active: true,
+      code: (params.get('acompanhar') || '').trim(),
+    };
+  }
+  return { active: false, code: '' };
 }
 
 function getInitialStorefrontIdFromUrl(): string {
@@ -275,6 +306,10 @@ function clearPersistedSession(): void {
 
 export default function App() {
   const initialTrackingCode = useMemo(() => getInitialTrackingCodeFromUrl(), []);
+  const initialThirdPartyTracking = useMemo(
+    () => getInitialThirdPartyTrackingRouteFromUrl(),
+    []
+  );
   const initialStorefrontId = useMemo(() => getInitialStorefrontIdFromUrl(), []);
   const initialEcommerceFlag = useMemo(
     () => getInitialEcommerceCatalogFlagFromUrl(),
@@ -282,6 +317,11 @@ export default function App() {
   );
   const initialInviteToken = useMemo(() => getInitialInviteTokenFromUrl(), []);
   const initialRestoredUser = useMemo(() => readPersistedSession(), []);
+  const [isThirdPartyTrackingRoute, setIsThirdPartyTrackingRoute] =
+    useState<boolean>(initialThirdPartyTracking.active);
+  const [thirdPartyTrackingCode, setThirdPartyTrackingCode] = useState<string>(
+    initialThirdPartyTracking.code
+  );
   const [vipInviteToken, setVipInviteToken] = useState<string>(initialInviteToken);
   const [currentUser, setCurrentUser] = useState<Profile | null>(
     () => initialRestoredUser
@@ -546,11 +586,71 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    if (!activeSupervisedOrLoggedCourier?.isOnline || hasActiveCourierDelivery) {
+    if (
+      !activeSupervisedOrLoggedCourier?.isOnline ||
+      hasActiveCourierDelivery ||
+      (newOfferBanner &&
+        !compatibleWaitingOrdersForActiveCourier.some(
+          (o) => o.id === newOfferBanner.id
+        ))
+    ) {
       setNewOfferBanner(null);
     }
   }, [
     activeSupervisedOrLoggedCourier?.id,
+    activeSupervisedOrLoggedCourier?.isOnline,
+    hasActiveCourierDelivery,
+    newOfferBanner,
+    compatibleWaitingOrdersForActiveCourier,
+  ]);
+
+  // Wake Lock API & AudioContext warmup whenever courier is Online
+  useEffect(() => {
+    const isCourierOnline = Boolean(activeSupervisedOrLoggedCourier?.isOnline);
+    if (!isCourierOnline) {
+      void releaseScreenWakeLock();
+      stopContinuousOfferAlarm();
+      return;
+    }
+
+    void requestScreenWakeLock();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void requestScreenWakeLock();
+      }
+    };
+    const handleUnlockOnGesture = () => {
+      void unlockAudioEngine();
+      void requestScreenWakeLock();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pointerdown', handleUnlockOnGesture, { once: true });
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pointerdown', handleUnlockOnGesture);
+    };
+  }, [activeSupervisedOrLoggedCourier?.id, activeSupervisedOrLoggedCourier?.isOnline]);
+
+  // Continuous audio alarm (gain = 1.0) + strong vibration loop until accepted or dismissed
+  useEffect(() => {
+    if (
+      newOfferBanner &&
+      activeSupervisedOrLoggedCourier?.isOnline &&
+      !hasActiveCourierDelivery
+    ) {
+      startContinuousOfferAlarm();
+      return () => {
+        stopContinuousOfferAlarm();
+      };
+    }
+
+    stopContinuousOfferAlarm();
+    return undefined;
+  }, [
+    newOfferBanner?.id,
     activeSupervisedOrLoggedCourier?.isOnline,
     hasActiveCourierDelivery,
   ]);
@@ -1427,18 +1527,25 @@ export default function App() {
   }, []);
 
   const handleLogout = () => {
+    stopContinuousOfferAlarm();
+    void releaseScreenWakeLock();
     clearPersistedSession();
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.delete('rastreio');
       url.searchParams.delete('pedido');
+      url.searchParams.delete('acompanhar');
       url.searchParams.delete('compra');
       url.searchParams.delete('loja');
       url.searchParams.delete('vitrine');
       url.searchParams.delete('catalogo');
       url.searchParams.delete('ofertas');
+      if (url.pathname.toLowerCase().startsWith('/acompanhar')) {
+        url.pathname = '/';
+      }
       window.history.replaceState({}, '', url.toString());
     }
+    setThirdPartyTrackingCode('');
     setCurrentUser(null);
     setUnauthView('landing');
     setAdminView('admin');
@@ -1853,13 +1960,16 @@ export default function App() {
 
     if (!nextOnline) {
       setNewOfferBanner(null);
+      stopContinuousOfferAlarm();
+      void releaseScreenWakeLock();
     }
 
     if (nextOnline) {
-      // Desbloqueia o AudioContext de forma síncrona no clique do usuário com toque discreto
-      void playRadarActivatedChime();
+      // Desbloqueia o AudioContext e ativa Screen Wake Lock no gesto do usuário
       void unlockAudioEngine();
+      void playRadarActivatedChime();
       void requestBrowserNotificationPermission();
+      void requestScreenWakeLock();
     }
 
     try {
@@ -1881,7 +1991,7 @@ export default function App() {
       }
       showToast(
         nextOnline
-          ? '🟢 Radar ativado! Você está ONLINE e alertas sonoros foram liberados.'
+          ? '🟢 Radar ativado! Tela mantida ativa (Wake Lock) e alertas sonoros no volume máximo liberados.'
           : '🔴 Você está OFFLINE. Mural oculto e alertas de novas entregas bloqueados.'
       );
     } catch (err) {
@@ -1901,11 +2011,12 @@ export default function App() {
       return;
     }
     await unlockAudioEngine();
+    await requestScreenWakeLock();
     await requestBrowserNotificationPermission();
     triggerOfferVibration();
     await playRotaJustaAlert();
     showToast(
-      'Alerta sonoro (3 bipes) e vibração testados com sucesso!'
+      'Alarme máximo (gain 1.0), vibração forte e tela ativa testados com sucesso!'
     );
   };
 
@@ -2093,6 +2204,7 @@ export default function App() {
       );
       setWaitingOrders((prev) => prev.filter((o) => o.id !== orderId));
       setNewOfferBanner((prev) => (prev?.id === orderId ? null : prev));
+      stopContinuousOfferAlarm();
       showToast(
         `Corrida ${targetOrder.code} aceita por ${courier.name}! Vá até a loja para retirar o pedido.`
       );
@@ -2892,6 +3004,31 @@ export default function App() {
     </div>
   ) : null;
 
+  if (isThirdPartyTrackingRoute) {
+    return (
+      <>
+        <PublicThirdPartyTrackingPage
+          key={`third-party-track-${thirdPartyTrackingCode || 'lookup'}`}
+          initialCode={thirdPartyTrackingCode}
+          onBackToHome={() => {
+            if (typeof window !== 'undefined') {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('acompanhar');
+              if (url.pathname.toLowerCase().startsWith('/acompanhar')) {
+                url.pathname = '/';
+              }
+              window.history.replaceState({}, '', url.toString());
+            }
+            setIsThirdPartyTrackingRoute(false);
+            setThirdPartyTrackingCode('');
+          }}
+        />
+        <OfflineIndicator />
+        {floatingToastNode}
+      </>
+    );
+  }
+
   if (isShowingTracking) {
     return (
       <>
@@ -3312,6 +3449,7 @@ export default function App() {
                     type="button"
                     disabled={isAcceptingOfferBanner}
                     onClick={async () => {
+                      stopContinuousOfferAlarm();
                       setIsAcceptingOfferBanner(true);
                       try {
                         await handleAcceptOrder(
@@ -3339,7 +3477,10 @@ export default function App() {
                   <button
                     type="button"
                     disabled={isAcceptingOfferBanner}
-                    onClick={() => setNewOfferBanner(null)}
+                    onClick={() => {
+                      stopContinuousOfferAlarm();
+                      setNewOfferBanner(null);
+                    }}
                     className="min-h-[48px] rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-xs font-semibold text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
                   >
                     Dispensar

@@ -1171,6 +1171,7 @@ function normalizeProfileFromRow(row: DbProfileRow): Profile {
       fallbackMeta?.addr ||
       customerAddrMeta?.addr ||
       undefined,
+    cep: customerAddrMeta?.cep || undefined,
     businessSegment: row.business_segment?.trim() || undefined,
     twoFactorEnabled: Boolean(row.two_factor_enabled),
     avatarUrl: resolvedAvatar,
