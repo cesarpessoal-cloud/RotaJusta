@@ -1775,7 +1775,7 @@ export function EcommerceCatalogPage({
                           >
                             {isPaymentConfirmed
                               ? 'Informe ao entregador somente no ato do recebimento para liberar o pagamento.'
-                              : 'Código gerado e salvo! Confirme o PIX para liberar a entrega aos entregadores e informe este código ao receber.'}
+                              : 'Código gerado e salvo! Confirme o PIX para enviar para preparo na loja e informe este código somente ao receber.'}
                           </p>
                         </div>
                       )}

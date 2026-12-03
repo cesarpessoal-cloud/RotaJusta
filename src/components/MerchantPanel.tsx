@@ -120,6 +120,7 @@ interface MerchantPanelProps {
     newOrder: Order
   ) => Promise<{ order: Order | null; errorMessage?: string }>;
   onConfirmPixPayment: (orderId: string) => Promise<void>;
+  onDispatchToCouriers?: (orderId: string) => Promise<void>;
   onConfirmOrderCollected?: (orderId: string) => Promise<void>;
   onUpgradeOrderVehicle?: (
     orderId: string,
@@ -210,6 +211,7 @@ export function MerchantPanel({
   onSelectMerchant,
   onCreateOrder,
   onConfirmPixPayment,
+  onDispatchToCouriers,
   onConfirmOrderCollected,
   onUpgradeOrderVehicle,
   onSubmitRating,
@@ -353,6 +355,9 @@ export function MerchantPanel({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [copiedOrderId, setCopiedOrderId] = useState<string | null>(null);
   const [confirmingPayOrderId, setConfirmingPayOrderId] = useState<string | null>(
+    null
+  );
+  const [dispatchingOrderId, setDispatchingOrderId] = useState<string | null>(
     null
   );
   const [collectingOrderId, setCollectingOrderId] = useState<string | null>(null);
@@ -1399,6 +1404,16 @@ export function MerchantPanel({
     }
   };
 
+  const handleDispatchToCouriersClick = async (orderId: string) => {
+    if (!onDispatchToCouriers) return;
+    setDispatchingOrderId(orderId);
+    try {
+      await onDispatchToCouriers(orderId);
+    } finally {
+      setDispatchingOrderId(null);
+    }
+  };
+
   const filteredOrders = useMemo(() => {
     return scopedOrders.filter((order) => {
       const matchesScope =
@@ -1650,6 +1665,7 @@ export function MerchantPanel({
             expandedOrderId={expandedOrderId}
             onToggleExpandOrder={setExpandedOrderId}
             collectingOrderId={collectingOrderId}
+            dispatchingOrderId={dispatchingOrderId}
             upgradingOrderId={upgradingOrderId}
             confirmingPayOrderId={confirmingPayOrderId}
             copiedOrderId={copiedOrderId}
@@ -1665,6 +1681,9 @@ export function MerchantPanel({
             platformPixKey={platformPixKey}
             ratings={ratings}
             evaluatorId={evaluatorId}
+            onDispatchToCouriers={
+              onDispatchToCouriers ? handleDispatchToCouriersClick : undefined
+            }
             onUpgradeOrderVehicle={
               onUpgradeOrderVehicle ? handleUpgradeOrderVehicleClick : undefined
             }

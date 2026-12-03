@@ -44,6 +44,7 @@ import {
   confirmOrderCollectedInSupabase,
   createDeliveryInSupabase,
   deleteStoreProductInSupabase,
+  dispatchStorefrontOrderToCouriersInSupabase,
   fetchAllDeliveries,
   fetchAllProfiles,
   fetchAllRatingsInSupabase,
@@ -150,6 +151,12 @@ function matchesBuyerOrMerchantScope(order: Order, user: Profile): boolean {
   const orderPhone =
     order.buyerPhone || order.storefrontOrder?.customerPhone || '';
   return phonesMatch(orderPhone, user.phone);
+}
+
+function stripConfirmationCodeForCourier(order: Order): Order {
+  if (!order.confirmationCode) return order;
+  const { confirmationCode: _hiddenConfirmationCode, ...safeOrder } = order;
+  return safeOrder;
 }
 
 function getInitialTrackingCodeFromUrl(): string {
@@ -449,9 +456,22 @@ export default function App() {
     });
   }, [orders, activeSupervisedOrLoggedCourier]);
 
+  const courierSafeOrders = useMemo(
+    () => orders.map(stripConfirmationCodeForCourier),
+    [orders]
+  );
+
+  const courierSafeWaitingOrders = useMemo(
+    () =>
+      waitingOrders
+        .filter(isOrderReadyForCourierOffer)
+        .map(stripConfirmationCodeForCourier),
+    [waitingOrders]
+  );
+
   const compatibleWaitingOrdersForActiveCourier = useMemo(() => {
     if (!activeSupervisedOrLoggedCourier) return [];
-    return waitingOrders.filter(
+    return courierSafeWaitingOrders.filter(
       (order) =>
         isOrderReadyForCourierOffer(order) &&
         isOrderCompatibleWithVehicle(
@@ -462,7 +482,7 @@ export default function App() {
           order.requestedVehicle
         )
     );
-  }, [waitingOrders, activeSupervisedOrLoggedCourier]);
+  }, [courierSafeWaitingOrders, activeSupervisedOrLoggedCourier]);
 
   useEffect(() => {
     if (!activeSupervisedOrLoggedCourier?.isOnline) {
@@ -652,24 +672,30 @@ export default function App() {
               const isCourierUser =
                 activeUser?.role === 'entregador' ||
                 activeUser?.role === 'motorista';
+              const scopedFreshOrder = isCourierUser
+                ? stripConfirmationCodeForCourier(freshOrder)
+                : freshOrder;
+
               if (
                 !isCourierUser ||
-                freshOrder.assignedCourierId === activeUser.id
+                scopedFreshOrder.assignedCourierId === activeUser.id
               ) {
                 setOrders((prev) =>
-                  prev.some((o) => o.id === freshOrder.id)
-                    ? prev.map((o) => (o.id === freshOrder.id ? freshOrder : o))
-                    : [freshOrder, ...prev]
+                  prev.some((o) => o.id === scopedFreshOrder.id)
+                    ? prev.map((o) =>
+                        o.id === scopedFreshOrder.id ? scopedFreshOrder : o
+                      )
+                    : [scopedFreshOrder, ...prev]
                 );
               }
 
               if (isAvailableRow && isOrderReadyForCourierOffer(freshOrder)) {
                 setWaitingOrders((prev) =>
-                  prev.some((o) => o.id === freshOrder.id)
+                  prev.some((o) => o.id === scopedFreshOrder.id)
                     ? prev.map((o) =>
-                        o.id === freshOrder.id ? freshOrder : o
+                        o.id === scopedFreshOrder.id ? scopedFreshOrder : o
                       )
-                    : [freshOrder, ...prev]
+                    : [scopedFreshOrder, ...prev]
                 );
               }
             } catch {
@@ -739,6 +765,9 @@ export default function App() {
                       previousOrder.storefrontOrder,
                     storePayout:
                       rawUpdated.storePayout || previousOrder.storePayout,
+                    readyForPickupAt:
+                      rawUpdated.readyForPickupAt ||
+                      previousOrder.readyForPickupAt,
                   }
                 : rawUpdated;
 
@@ -780,37 +809,41 @@ export default function App() {
               const isCourierUser =
                 activeUser?.role === 'entregador' ||
                 activeUser?.role === 'motorista';
+              const orderForState = isCourierUser
+                ? stripConfirmationCodeForCourier(updatedOrder)
+                : updatedOrder;
+
               if (
                 !isCourierUser ||
-                updatedOrder.assignedCourierId === activeUser.id
+                orderForState.assignedCourierId === activeUser.id
               ) {
                 setOrders((prev) =>
-                  prev.some((o) => o.id === updatedOrder.id)
+                  prev.some((o) => o.id === orderForState.id)
                     ? prev.map((o) =>
-                        o.id === updatedOrder.id ? updatedOrder : o
+                        o.id === orderForState.id ? orderForState : o
                       )
-                    : [updatedOrder, ...prev]
+                    : [orderForState, ...prev]
                 );
               } else {
                 setOrders((prev) =>
-                  prev.filter((o) => o.id !== updatedOrder.id)
+                  prev.filter((o) => o.id !== orderForState.id)
                 );
               }
 
               if (isAvailableRow && isOrderReadyForCourierOffer(updatedOrder)) {
                 setWaitingOrders((prev) =>
-                  prev.some((o) => o.id === updatedOrder.id)
+                  prev.some((o) => o.id === orderForState.id)
                     ? prev.map((o) =>
-                        o.id === updatedOrder.id ? updatedOrder : o
+                        o.id === orderForState.id ? orderForState : o
                       )
-                    : [updatedOrder, ...prev]
+                    : [orderForState, ...prev]
                 );
               } else {
                 setWaitingOrders((prev) =>
-                  prev.filter((o) => o.id !== updatedOrder.id)
+                  prev.filter((o) => o.id !== orderForState.id)
                 );
                 setNewOfferBanner((prev) =>
-                  prev?.id === updatedOrder.id ? null : prev
+                  prev?.id === orderForState.id ? null : prev
                 );
               }
 
@@ -1005,7 +1038,9 @@ export default function App() {
           setProfiles(allProfiles);
           setApprovedCouriers(couriers);
           setOrders(allDeliveries);
-          setWaitingOrders(waitingDeliveries);
+          setWaitingOrders(
+            waitingDeliveries.filter(isOrderReadyForCourierOffer)
+          );
           setRatings(allRatings);
           const adminProf = allProfiles.find((p) => p.id === 'admin' || p.role === 'admin');
           setPlatformPixKey(adminProf?.pixKey || user.pixKey || null);
@@ -1108,6 +1143,9 @@ export default function App() {
                       withDriver.storefrontOrder || recentEntry.storefrontOrder,
                     storePayout:
                       withDriver.storePayout || recentEntry.storePayout,
+                    readyForPickupAt:
+                      withDriver.readyForPickupAt ||
+                      recentEntry.readyForPickupAt,
                     paymentStatus:
                       withDriver.paymentStatus === 'pendente_pagamento' &&
                       recentEntry.paymentStatus &&
@@ -1194,8 +1232,12 @@ export default function App() {
 
           setProfiles(mergedDirectory);
           setApprovedCouriers([user]);
-          setOrders(enrichedDeliveries);
-          setWaitingOrders(waitingDeliveries);
+          setOrders(enrichedDeliveries.map(stripConfirmationCodeForCourier));
+          setWaitingOrders(
+            waitingDeliveries
+              .filter(isOrderReadyForCourierOffer)
+              .map(stripConfirmationCodeForCourier)
+          );
           setRatings(allRatings);
           setActiveCourierId(user.id);
         }
@@ -1703,8 +1745,17 @@ export default function App() {
           profilesRef.current.length > 0
             ? profilesRef.current
             : approvedCouriersRef.current;
-        const freshWaiting = await fetchWaitingDeliveries(knownProfiles);
-        setWaitingOrders(freshWaiting);
+        const freshWaiting = (
+          await fetchWaitingDeliveries(knownProfiles)
+        ).filter(isOrderReadyForCourierOffer);
+        const isCourierSession =
+          currentUserRef.current?.role === 'entregador' ||
+          currentUserRef.current?.role === 'motorista';
+        setWaitingOrders(
+          isCourierSession
+            ? freshWaiting.map(stripConfirmationCodeForCourier)
+            : freshWaiting
+        );
         if (freshWaiting.length > 0 && currentUserRef.current?.role === 'admin') {
           setOrders((prev) => {
             const existingMap = new Map(prev.map((o) => [o.id, o]));
@@ -1863,11 +1914,13 @@ export default function App() {
           ? prev
           : [enrichedOrder, ...prev]
       );
-      setWaitingOrders((prev) =>
-        prev.some((o) => o.id === enrichedOrder.id)
-          ? prev
-          : [enrichedOrder, ...prev]
-      );
+      if (isOrderReadyForCourierOffer(enrichedOrder)) {
+        setWaitingOrders((prev) =>
+          prev.some((o) => o.id === enrichedOrder.id)
+            ? prev
+            : [enrichedOrder, ...prev]
+        );
+      }
       showToast(
         `Pedido ${enrichedOrder.code} gravado no Supabase para ${enrichedOrder.destinationNeighborhood}.`
       );
@@ -1983,6 +2036,8 @@ export default function App() {
         assignedCourierVehicleColor:
           updatedOrder.assignedCourierVehicleColor || courier.vehicleColor,
         assignedCourierPlate: updatedOrder.assignedCourierPlate || courier.plate,
+        readyForPickupAt:
+          updatedOrder.readyForPickupAt || targetOrder.readyForPickupAt,
       };
       if (!enrichedOrder.merchantPhone && targetOrder.merchantPhone) {
         enrichedOrder = {
@@ -1999,10 +2054,19 @@ export default function App() {
         }
       }
 
+      const isCourierSession =
+        currentUser?.role === 'entregador' ||
+        currentUser?.role === 'motorista';
+      const orderForCourierOrAdminState = isCourierSession
+        ? stripConfirmationCodeForCourier(enrichedOrder)
+        : enrichedOrder;
+
       setOrders((prev) =>
         prev.some((o) => o.id === orderId)
-          ? prev.map((o) => (o.id === orderId ? enrichedOrder : o))
-          : [enrichedOrder, ...prev]
+          ? prev.map((o) =>
+              o.id === orderId ? orderForCourierOrAdminState : o
+            )
+          : [orderForCourierOrAdminState, ...prev]
       );
       setWaitingOrders((prev) => prev.filter((o) => o.id !== orderId));
       setNewOfferBanner((prev) => (prev?.id === orderId ? null : prev));
@@ -2081,24 +2145,31 @@ export default function App() {
         fallbackOrder: targetOrder,
       });
 
+      const isCourierSession =
+        currentUser?.role === 'entregador' ||
+        currentUser?.role === 'motorista';
       setOrders((prev) =>
-        prev.map((o) =>
-          o.id === orderId
-            ? {
-                ...updatedOrder,
-                merchantId: updatedOrder.merchantId || o.merchantId,
-                merchantPhone: updatedOrder.merchantPhone || o.merchantPhone,
-                buyerId: updatedOrder.buyerId || o.buyerId,
-                buyerCpf: updatedOrder.buyerCpf || o.buyerCpf,
-                buyerPhone: updatedOrder.buyerPhone || o.buyerPhone,
-                buyerEmail: updatedOrder.buyerEmail || o.buyerEmail,
-                confirmationCode:
-                  updatedOrder.confirmationCode || o.confirmationCode,
-                storefrontOrder:
-                  updatedOrder.storefrontOrder || o.storefrontOrder,
-              }
-            : o
-        )
+        prev.map((o) => {
+          if (o.id !== orderId) return o;
+          const mergedOrder: Order = {
+            ...updatedOrder,
+            merchantId: updatedOrder.merchantId || o.merchantId,
+            merchantPhone: updatedOrder.merchantPhone || o.merchantPhone,
+            buyerId: updatedOrder.buyerId || o.buyerId,
+            buyerCpf: updatedOrder.buyerCpf || o.buyerCpf,
+            buyerPhone: updatedOrder.buyerPhone || o.buyerPhone,
+            buyerEmail: updatedOrder.buyerEmail || o.buyerEmail,
+            confirmationCode:
+              updatedOrder.confirmationCode || o.confirmationCode,
+            storefrontOrder:
+              updatedOrder.storefrontOrder || o.storefrontOrder,
+            readyForPickupAt:
+              updatedOrder.readyForPickupAt || o.readyForPickupAt,
+          };
+          return isCourierSession
+            ? stripConfirmationCodeForCourier(mergedOrder)
+            : mergedOrder;
+        })
       );
 
       showToast(
@@ -2180,24 +2251,31 @@ export default function App() {
         fallbackOrder: targetOrder,
       });
 
+      const isCourierSession =
+        currentUser?.role === 'entregador' ||
+        currentUser?.role === 'motorista';
       setOrders((prev) =>
-        prev.map((o) =>
-          o.id === orderId
-            ? {
-                ...updatedOrder,
-                merchantId: updatedOrder.merchantId || o.merchantId,
-                merchantPhone: updatedOrder.merchantPhone || o.merchantPhone,
-                buyerId: updatedOrder.buyerId || o.buyerId,
-                buyerCpf: updatedOrder.buyerCpf || o.buyerCpf,
-                buyerPhone: updatedOrder.buyerPhone || o.buyerPhone,
-                buyerEmail: updatedOrder.buyerEmail || o.buyerEmail,
-                confirmationCode:
-                  updatedOrder.confirmationCode || o.confirmationCode,
-                storefrontOrder:
-                  updatedOrder.storefrontOrder || o.storefrontOrder,
-              }
-            : o
-        )
+        prev.map((o) => {
+          if (o.id !== orderId) return o;
+          const mergedOrder: Order = {
+            ...updatedOrder,
+            merchantId: updatedOrder.merchantId || o.merchantId,
+            merchantPhone: updatedOrder.merchantPhone || o.merchantPhone,
+            buyerId: updatedOrder.buyerId || o.buyerId,
+            buyerCpf: updatedOrder.buyerCpf || o.buyerCpf,
+            buyerPhone: updatedOrder.buyerPhone || o.buyerPhone,
+            buyerEmail: updatedOrder.buyerEmail || o.buyerEmail,
+            confirmationCode:
+              updatedOrder.confirmationCode || o.confirmationCode,
+            storefrontOrder:
+              updatedOrder.storefrontOrder || o.storefrontOrder,
+            readyForPickupAt:
+              updatedOrder.readyForPickupAt || o.readyForPickupAt,
+          };
+          return isCourierSession
+            ? stripConfirmationCodeForCourier(mergedOrder)
+            : mergedOrder;
+        })
       );
 
       showToast(
@@ -2235,8 +2313,14 @@ export default function App() {
         knownProfiles,
         confirmationCode
       );
+      const isCourierSession =
+        currentUser?.role === 'entregador' ||
+        currentUser?.role === 'motorista';
+      const completedOrderForState = isCourierSession
+        ? stripConfirmationCodeForCourier(updatedOrder)
+        : updatedOrder;
       setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? updatedOrder : o))
+        prev.map((o) => (o.id === orderId ? completedOrderForState : o))
       );
       setWaitingOrders((prev) => prev.filter((o) => o.id !== orderId));
       setNewOfferBanner((prev) => (prev?.id === orderId ? null : prev));
@@ -2453,6 +2537,65 @@ export default function App() {
         err instanceof Error
           ? err.message
           : 'Erro ao confirmar pagamento Pix no Supabase.';
+      showToast(`Erro Supabase: ${msg}`);
+    }
+  };
+
+  const handleDispatchStorefrontOrderToCouriers = async (orderId: string) => {
+    const targetOrder = orders.find((o) => o.id === orderId);
+    if (
+      currentUser?.role === 'lojista' &&
+      targetOrder &&
+      targetOrder.merchantId !== currentUser.id
+    ) {
+      return;
+    }
+    const knownProfiles = profiles.length > 0 ? profiles : approvedCouriers;
+    try {
+      const updatedOrder = await dispatchStorefrontOrderToCouriersInSupabase({
+        orderId,
+        profilesList: knownProfiles,
+        fallbackOrder: targetOrder,
+      });
+
+      const mergedOrder: Order = targetOrder
+        ? {
+            ...updatedOrder,
+            merchantId: updatedOrder.merchantId || targetOrder.merchantId,
+            merchantPhone:
+              updatedOrder.merchantPhone || targetOrder.merchantPhone,
+            buyerId: updatedOrder.buyerId || targetOrder.buyerId,
+            buyerCpf: updatedOrder.buyerCpf || targetOrder.buyerCpf,
+            buyerPhone: updatedOrder.buyerPhone || targetOrder.buyerPhone,
+            buyerEmail: updatedOrder.buyerEmail || targetOrder.buyerEmail,
+            confirmationCode:
+              updatedOrder.confirmationCode || targetOrder.confirmationCode,
+            storefrontOrder:
+              updatedOrder.storefrontOrder || targetOrder.storefrontOrder,
+            storePayout: updatedOrder.storePayout || targetOrder.storePayout,
+          }
+        : updatedOrder;
+
+      setOrders((prev) =>
+        prev.map((o) => (o.id === orderId ? mergedOrder : o))
+      );
+
+      if (isOrderReadyForCourierOffer(mergedOrder)) {
+        setWaitingOrders((prev) =>
+          prev.some((o) => o.id === mergedOrder.id)
+            ? prev.map((o) => (o.id === mergedOrder.id ? mergedOrder : o))
+            : [mergedOrder, ...prev]
+        );
+      }
+
+      showToast(
+        `Pedido ${mergedOrder.code} marcado como embalado e enviado para a fila dos entregadores!`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Erro ao chamar entregador para o pedido no Supabase.';
       showToast(`Erro Supabase: ${msg}`);
     }
   };
@@ -3249,6 +3392,7 @@ export default function App() {
                 onSelectMerchant={setActiveMerchantId}
                 onCreateOrder={handleCreateOrder}
                 onConfirmPixPayment={handleConfirmMerchantPixPayment}
+                onDispatchToCouriers={handleDispatchStorefrontOrderToCouriers}
                 onConfirmOrderCollected={handleConfirmOrderCollected}
                 onUpgradeOrderVehicle={handleUpgradeWaitingOrderVehicle}
                 onSubmitRating={handleSubmitRating}
@@ -3292,8 +3436,8 @@ export default function App() {
                 lockedCourier={currentUser}
                 approvedCouriers={[currentUser]}
                 pendingCouriersCount={0}
-                waitingOrders={waitingOrders}
-                orders={orders}
+                waitingOrders={courierSafeWaitingOrders}
+                orders={courierSafeOrders}
                 ratings={ratings}
                 activeCourierId={currentUser.id}
                 platformPixKey={platformPixKey}
@@ -3426,6 +3570,7 @@ export default function App() {
                 onSelectMerchant={setActiveMerchantId}
                 onCreateOrder={handleCreateOrder}
                 onConfirmPixPayment={handleConfirmMerchantPixPayment}
+                onDispatchToCouriers={handleDispatchStorefrontOrderToCouriers}
                 onConfirmOrderCollected={handleConfirmOrderCollected}
                 onUpgradeOrderVehicle={handleUpgradeWaitingOrderVehicle}
                 onSubmitRating={handleSubmitRating}
@@ -3455,8 +3600,8 @@ export default function App() {
               <CourierBoard
                 approvedCouriers={approvedCouriers}
                 pendingCouriersCount={pendingCouriersCount}
-                waitingOrders={waitingOrders}
-                orders={orders}
+                waitingOrders={courierSafeWaitingOrders}
+                orders={courierSafeOrders}
                 ratings={ratings}
                 activeCourierId={activeCourierId}
                 platformPixKey={platformPixKey}

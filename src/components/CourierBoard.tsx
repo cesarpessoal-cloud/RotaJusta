@@ -3012,7 +3012,7 @@ export function CourierBoard({
                       className="w-full sm:w-44 rounded-xl border-2 border-emerald-400 bg-white px-4 py-2.5 text-center font-mono text-2xl font-black tracking-[0.35em] text-zinc-950 placeholder:text-zinc-300 focus:border-emerald-600 focus:outline-none tabular-nums"
                     />
                     <span className="text-xs text-zinc-500">
-                      Somente números (ex.: 4829)
+                      Somente os 4 dígitos informados pelo destinatário
                     </span>
                   </div>
                   {confirmationCodeError && (

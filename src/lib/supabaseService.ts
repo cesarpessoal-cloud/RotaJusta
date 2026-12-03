@@ -67,6 +67,7 @@ import {
 import { verifyTotpCode } from '../utils/totp';
 import {
   createEmptyOnlineCountsByVehicle,
+  isOrderReadyForCourierOffer,
   normalizeCourierVehicleCategory,
   OnlineCourierCountsByVehicle,
 } from '../utils/vehicleCompatibility';
@@ -168,6 +169,7 @@ interface DbDeliveryRow {
   comissao_plataforma?: number | null;
   status_financeiro?: string | null;
   asaas_split_response?: string | null;
+  ready_for_pickup_at?: string | null;
   arrived_at_delivery_at?: string | null;
   completed_at?: string | null;
   created_at?: string | null;
@@ -348,6 +350,12 @@ function ensureEssentialSourceTags(
   ) {
     next = `${next} [PIX:plataforma]`;
   }
+  if (
+    fallbackOrder.readyForPickupAt &&
+    !/\[RDY:[^\]]+\]/.test(next)
+  ) {
+    next = `${next} [RDY:${fallbackOrder.readyForPickupAt}]`;
+  }
 
   return next.replace(/\s+/g, ' ').trim();
 }
@@ -375,6 +383,8 @@ function mergeOrderMetadataFallback(
     storefrontOrder:
       normalized.storefrontOrder || fallbackOrder.storefrontOrder,
     storePayout: normalized.storePayout || fallbackOrder.storePayout,
+    readyForPickupAt:
+      normalized.readyForPickupAt || fallbackOrder.readyForPickupAt,
   };
 }
 
@@ -536,6 +546,7 @@ const DELIVERY_OPTIONAL_WRITE_CANDIDATES = [
   'status_financeiro',
   'asaas_split_response',
   'arrived_at_delivery_at',
+  'ready_for_pickup_at',
   'completed_at',
   'courier_notice',
   'courier_notice_at',
@@ -1486,6 +1497,7 @@ function normalizeOrderFromRows(
     /\[STG:(aceito|em_coleta|em_rota|chegou_no_local|entregue)\]/i
   );
   const arrMatch = rawSource.match(/\[ARR:([^\]]+)\]/);
+  const rdyMatch = rawSource.match(/\[RDY:([^\]]+)\]/);
 
   const cleanMerchantName =
     rawSource
@@ -1498,6 +1510,7 @@ function normalizeOrderFromRows(
       .replace(/\s*\[BEMAIL:[^\]]*\]/g, '')
       .replace(/\s*\[STG:[^\]]*\]/g, '')
       .replace(/\s*\[ARR:[^\]]*\]/g, '')
+      .replace(/\s*\[RDY:[^\]]*\]/g, '')
       .replace(/\s*\[DIR:(?:enviar|receber)\]/g, '')
       .replace(/\s*\[VEH:(?:bike|moto|carro|utilitario)\]/gi, '')
       .replace(/\s*\[AGD:[^\]]*\]/g, '')
@@ -1754,6 +1767,7 @@ function normalizeOrderFromRows(
       historyEvents.length > 0 ? historyEvents : undefined,
     collectedAt: extractedCollectedAt,
     arrivedAtDeliveryAt: extractedArrivedAt,
+    readyForPickupAt: row.ready_for_pickup_at || rdyMatch?.[1] || undefined,
     completedAt: resolvedCompletedAt,
     createdAt: row.created_at || new Date().toISOString(),
   };
@@ -2569,9 +2583,11 @@ export async function fetchWaitingDeliveries(
     (profilesList || []).map((p) => [p.id, p] as const)
   );
 
-  return deliveryRows.map((d) =>
-    normalizeOrderFromRows(d, stopsMap.get(d.id) || [], profileMap)
-  );
+  return deliveryRows
+    .map((d) =>
+      normalizeOrderFromRows(d, stopsMap.get(d.id) || [], profileMap)
+    )
+    .filter((order) => isOrderReadyForCourierOffer(order));
 }
 
 async function assertEmailIsAvailable(
@@ -4353,6 +4369,92 @@ export async function updateDeliveryPaymentStatusInSupabase(
     ),
     fallbackOrder
   );
+}
+
+export async function dispatchStorefrontOrderToCouriersInSupabase(params: {
+  orderId: string;
+  profilesList?: Profile[];
+  fallbackOrder?: Order;
+}): Promise<Order> {
+  const { orderId, profilesList, fallbackOrder } = params;
+  const nowIso = new Date().toISOString();
+
+  const [{ data: currentRow }, supportedOptionalCols] = await Promise.all([
+    supabase
+      .from('deliveries')
+      .select('source_channel')
+      .eq('id', orderId)
+      .maybeSingle(),
+    getSupportedDeliveryOptionalColumns(),
+  ]);
+
+  const rawSource = ensureEssentialSourceTags(
+    String(
+      (currentRow as { source_channel?: string | null } | null)
+        ?.source_channel || ''
+    ),
+    fallbackOrder
+  );
+  const nextSource = replaceOrAppendSourceTag(
+    rawSource,
+    /\s*\[RDY:[^\]]*\]/g,
+    `[RDY:${nowIso}]`
+  );
+
+  const dispatchPayload = buildFilteredDeliveryPayload(
+    {
+      ready_for_pickup_at: nowIso,
+      source_channel: nextSource,
+    },
+    supportedOptionalCols
+  );
+
+  let { data: updatedRow, error } = await supabase
+    .from('deliveries')
+    .update(dispatchPayload)
+    .eq('id', orderId)
+    .select('*')
+    .single();
+
+  for (let attempt = 0; attempt < 3 && error; attempt += 1) {
+    const missingCol = extractMissingDeliveryColumnName(
+      error,
+      Object.keys(dispatchPayload)
+    );
+    if (!missingCol) break;
+    supportedOptionalCols.delete(missingCol);
+    delete dispatchPayload[missingCol];
+    const retryRes = await supabase
+      .from('deliveries')
+      .update(dispatchPayload)
+      .eq('id', orderId)
+      .select('*')
+      .single();
+    updatedRow = retryRes.data;
+    error = retryRes.error;
+  }
+
+  if (error || !updatedRow) {
+    throw new Error(
+      error?.message ||
+        'Erro ao liberar pedido embalado para os entregadores no Supabase.'
+    );
+  }
+
+  const rowObj = updatedRow as DbDeliveryRow;
+  const stopsMap = await fetchStopsForDeliveries([rowObj.id]);
+  const profileMap = new Map(
+    (profilesList || []).map((p) => [p.id, p] as const)
+  );
+  const normalized = mergeOrderMetadataFallback(
+    normalizeOrderFromRows(rowObj, stopsMap.get(rowObj.id) || [], profileMap),
+    fallbackOrder
+  );
+
+  return {
+    ...normalized,
+    readyForPickupAt: normalized.readyForPickupAt || nowIso,
+  };
 }
 
 export async function acceptDeliveryInSupabase(

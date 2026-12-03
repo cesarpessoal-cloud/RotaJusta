@@ -143,6 +143,20 @@ export function getRealTimeStageLabel(order: Order): string {
   ) {
     return 'Em Coleta (A caminho da loja)';
   }
+  if (order.storefrontOrder && order.status === 'Aguardando') {
+    const isPaid =
+      order.paymentStatus === 'pago_lojista' ||
+      order.paymentStatus === 'repassado' ||
+      order.financialStatus === 'retido_em_custodia' ||
+      order.financialStatus === 'liberado_split';
+    if (!isPaid) {
+      return 'Aguardando Pagamento PIX';
+    }
+    if (!order.readyForPickupAt) {
+      return 'Em Preparo / Embalagem na Loja';
+    }
+    return 'Pronto p/ Retirada · Chamando Entregador';
+  }
   return 'Aguardando Entregador';
 }
 

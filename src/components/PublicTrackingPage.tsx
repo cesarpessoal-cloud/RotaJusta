@@ -643,7 +643,15 @@ export function PublicTrackingPage({
 
                 {effectiveDisplayStatus !== 'Cancelado' && (() => {
                   const steps = [
-                    { key: 'aguardando', label: 'Aguardando' },
+                    {
+                      key: 'aguardando',
+                      label:
+                        order.storefrontOrder &&
+                        effectiveDisplayStatus === 'Aguardando' &&
+                        !order.readyForPickupAt
+                          ? 'Em Preparo na Loja'
+                          : 'Aguardando',
+                    },
                     { key: 'coletado', label: 'Coletado na Loja' },
                     { key: 'em_rota', label: 'Em Rota de Entrega' },
                     { key: 'entregue', label: 'Entregue' },
@@ -719,7 +727,7 @@ export function PublicTrackingPage({
                               Aguardando Pagamento PIX ({order.code})
                             </p>
                             <p className="text-xs text-amber-900">
-                              Assim que o pagamento PIX for confirmado em custódia, o pedido será liberado aos entregadores.
+                              Assim que o pagamento PIX for confirmado em custódia, a loja prepara o pedido e chama o entregador.
                             </p>
                           </div>
                           <FinancialCustodyBadge status={order.financialStatus} compact />

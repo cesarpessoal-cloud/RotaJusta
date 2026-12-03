@@ -319,6 +319,7 @@ export interface Order {
   courierQuickNotice?: CourierQuickNotice;
   courierNoticeHistory?: CourierQuickNotice[];
   createdAt: string;
+  readyForPickupAt?: string;
   acceptedAt?: string;
   collectedAt?: string;
   arrivedAtDeliveryAt?: string;

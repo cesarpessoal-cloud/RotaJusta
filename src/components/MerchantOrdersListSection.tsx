@@ -88,6 +88,7 @@ interface MerchantOrdersListSectionProps {
   expandedOrderId: string | null;
   onToggleExpandOrder: (orderId: string | null) => void;
   collectingOrderId: string | null;
+  dispatchingOrderId?: string | null;
   upgradingOrderId: string | null;
   confirmingPayOrderId: string | null;
   copiedOrderId: string | null;
@@ -98,6 +99,7 @@ interface MerchantOrdersListSectionProps {
   platformPixKey: string | null;
   ratings: Rating[];
   evaluatorId: string;
+  onDispatchToCouriers?: (orderId: string) => Promise<void>;
   onUpgradeOrderVehicle?: (
     orderId: string,
     nextVehicle: VehicleType
@@ -135,6 +137,7 @@ export function MerchantOrdersListSection({
   expandedOrderId,
   onToggleExpandOrder,
   collectingOrderId,
+  dispatchingOrderId,
   upgradingOrderId,
   confirmingPayOrderId,
   copiedOrderId,
@@ -145,6 +148,7 @@ export function MerchantOrdersListSection({
   platformPixKey,
   ratings,
   evaluatorId,
+  onDispatchToCouriers,
   onUpgradeOrderVehicle,
   onConfirmOrderCollected,
   onConfirmPixPayment,
@@ -322,12 +326,28 @@ export function MerchantOrdersListSection({
               (!order.paymentStatus ||
                 order.paymentStatus === 'pendente_pagamento');
 
-            const createdMs = new Date(order.createdAt).getTime();
+            const isVitrinePreparing =
+              Boolean(order.storefrontOrder) &&
+              order.status === 'Aguardando' &&
+              !order.readyForPickupAt;
+            const isVitrineDispatchedWaiting =
+              Boolean(order.storefrontOrder) &&
+              order.status === 'Aguardando' &&
+              Boolean(order.readyForPickupAt);
+            const isDispatching = dispatchingOrderId === order.id;
+
+            const referenceTimestamp =
+              order.storefrontOrder && order.readyForPickupAt
+                ? order.readyForPickupAt
+                : order.createdAt;
+            const createdMs = new Date(referenceTimestamp).getTime();
             const elapsedMs = Number.isNaN(createdMs)
               ? 0
               : Math.max(0, nowMs - createdMs);
             const canShowUpgrade =
-              order.status === 'Aguardando' && elapsedMs >= 3 * 60 * 1000;
+              order.status === 'Aguardando' &&
+              !isVitrinePreparing &&
+              elapsedMs >= 3 * 60 * 1000;
             const currentVehicle =
               order.requestedVehicle || getDefaultVehicleForOrderType(order.type);
             const allowedForType = getCompatibleVehiclesForOrderType(order.type);
@@ -431,7 +451,40 @@ export function MerchantOrdersListSection({
                       isAwaitingStorefrontPix && (
                         <p className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-950">
                           <span>
-                            Aguardando Pagamento PIX ({order.code}) — confirme o PIX para liberar aos entregadores
+                            Aguardando Pagamento PIX ({order.code}) — confirme o PIX para enviar o pedido para preparo na loja
+                          </span>
+                        </p>
+                      )}
+
+                    {isInProgress &&
+                      !isBuyerPurchase &&
+                      isVitrinePreparing && (
+                        <p
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold ${
+                            isAwaitingStorefrontPix
+                              ? 'border-amber-300 bg-amber-50 text-amber-950'
+                              : 'border-emerald-300 bg-emerald-50 text-emerald-950'
+                          }`}
+                        >
+                          <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            {isAwaitingStorefrontPix
+                              ? 'Aguardando pagamento PIX do cliente antes de chamar entregador.'
+                              : 'Em Preparo / Embalagem — clique em "Produto Embalado / Chamar Entregador" quando estiver pronto para retirada.'}
+                          </span>
+                        </p>
+                      )}
+
+                    {isInProgress &&
+                      !isBuyerPurchase &&
+                      isVitrineDispatchedWaiting && (
+                        <p className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-900">
+                          <CheckCircle2
+                            className="h-3.5 w-3.5 text-emerald-700 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>
+                            Pronto para Retirada · Oferta enviada para a fila dos entregadores
                           </span>
                         </p>
                       )}
@@ -498,6 +551,31 @@ export function MerchantOrdersListSection({
                     {isInProgress && (
                       <>
                         {!isBuyerPurchase &&
+                        isVitrinePreparing &&
+                        onDispatchToCouriers ? (
+                          <button
+                            type="button"
+                            disabled={isDispatching || isAwaitingStorefrontPix}
+                            onClick={() => void onDispatchToCouriers(order.id)}
+                            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-bold shadow-xs transition-colors whitespace-nowrap ${
+                              isAwaitingStorefrontPix
+                                ? 'border border-amber-300 bg-amber-100 text-amber-900 cursor-not-allowed opacity-75'
+                                : 'bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-60'
+                            }`}
+                          >
+                            <PackageCheck
+                              className="h-3.5 w-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>
+                              {isDispatching
+                                ? 'Chamando entregador...'
+                                : isAwaitingStorefrontPix
+                                ? 'Aguardando PIX para Chamar Entregador'
+                                : 'Produto Embalado / Chamar Entregador'}
+                            </span>
+                          </button>
+                        ) : !isBuyerPurchase &&
                         canShowUpgrade &&
                         nextAvailableVehicle &&
                         onUpgradeOrderVehicle ? (

@@ -260,12 +260,12 @@ export function isOrderReadyForCourierOffer(order: Order): boolean {
     return false;
   }
   if (order.storefrontOrder) {
-    return (
+    const isPaidInCustody =
       order.paymentStatus === 'pago_lojista' ||
       order.paymentStatus === 'repassado' ||
       order.financialStatus === 'retido_em_custodia' ||
-      order.financialStatus === 'liberado_split'
-    );
+      order.financialStatus === 'liberado_split';
+    return isPaidInCustody && Boolean(order.readyForPickupAt);
   }
   return true;
 }

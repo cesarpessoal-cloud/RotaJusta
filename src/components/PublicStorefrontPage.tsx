@@ -1210,7 +1210,9 @@ export function PublicStorefrontPage({
                         }`}
                       >
                         {isPaymentConfirmed
-                          ? 'Custódia Confirmada · Entrega Liberada aos Entregadores'
+                          ? createdOrder.readyForPickupAt
+                            ? 'Custódia Confirmada · Pronto para Retirada (Chamando Entregador)'
+                            : 'Custódia Confirmada · Em Preparo / Embalagem na Loja'
                           : 'Pagamento PIX Pendente'}
                       </span>
                       <h1
@@ -1231,7 +1233,7 @@ export function PublicStorefrontPage({
                       </p>
                       {!isPaymentConfirmed && (
                         <p className="text-xs font-medium text-amber-800">
-                          Efetue o PIX abaixo para liberar automaticamente o disparo da entrega aos entregadores.
+                          Efetue o PIX abaixo para confirmar seu pedido em custódia e enviá-lo para preparo na loja.
                         </p>
                       )}
                       {isScheduledOrder && (
@@ -1347,7 +1349,7 @@ export function PublicStorefrontPage({
                         >
                           {isPaymentConfirmed
                             ? 'Informe este código ao entregador somente no ato do recebimento para liberar o pagamento.'
-                            : 'Código já gerado e salvo! Após confirmar o PIX, o pedido será liberado aos entregadores e você informará este código ao receber.'}
+                            : 'Código já gerado e salvo! Após confirmar o PIX, a loja embala seu pedido e chama o entregador. Você informará este código somente ao receber.'}
                         </p>
                       </div>
                       <span
